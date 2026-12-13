@@ -95,6 +95,49 @@ function ThemeToggle() {
   );
 }
 
+/**
+ * 分页条（v0.08）：首页 / 上页 / 页码窗口 / 下页 / 末页 + 跳页。
+ * 页码窗口最多 9 格，始终把当前页圈在中间，页数多了也不会把顶栏撑开。
+ */
+function Pager({ page, pages, total, pageSize, onPage, unit = '条' }) {
+  const [jump, setJump] = useState('');
+  if (pages <= 1) {
+    return <div className="pager"><span className="pager-info">共 {total} {unit} · 单页装得下</span></div>;
+  }
+  const nums = [];
+  const start = Math.max(1, Math.min(page - 4, pages - 8));
+  const end = Math.min(pages, start + 8);
+  for (let i = start; i <= end; i++) nums.push(i);
+
+  const go = (p) => { const n = Math.min(Math.max(1, Number(p) || 1), pages); if (n !== page) onPage(n); };
+  const doJump = () => { go(jump); setJump(''); };
+
+  return (
+    <div className="pager">
+      <span className="pager-info">
+        共 {total} {unit} · 每页 {pageSize} · 第 <b>{page}</b> / {pages} 页
+      </span>
+      <div className="pager-btns">
+        <button onClick={() => go(1)} disabled={page === 1} title="第一页">«</button>
+        <button onClick={() => go(page - 1)} disabled={page === 1}>‹ 上页</button>
+        {start > 1 && <span className="pager-gap">…</span>}
+        {nums.map((n) => (
+          <button key={n} className={n === page ? 'active' : ''} onClick={() => go(n)}>{n}</button>
+        ))}
+        {end < pages && <span className="pager-gap">…</span>}
+        <button onClick={() => go(page + 1)} disabled={page === pages}>下页 ›</button>
+        <button onClick={() => go(pages)} disabled={page === pages} title="最后一页">»</button>
+      </div>
+      <div className="pager-jump">
+        <input type="text" inputMode="numeric" value={jump} placeholder="页码"
+          onChange={(e) => setJump(e.target.value.replace(/\D/g, ''))}
+          onKeyDown={(e) => { if (e.key === 'Enter') doJump(); }} />
+        <button onClick={doJump} disabled={!jump}>跳转</button>
+      </div>
+    </div>
+  );
+}
+
 export default function Home() {
   const [tab, setTab] = useState('search'); // search | library | github | monitor
 
@@ -114,11 +157,15 @@ export default function Home() {
   const [apiCount, setApiCount] = useState(0);
   const [linkCount, setLinkCount] = useState(0);
 
-  /* ---- 库内检索 ---- */
+  /* ---- 库内检索（v0.08：两段分区 + 服务端分页） ---- */
   const [filters, setFilters] = useState({ platform: '', type: '', minQuality: '', starred: '', sort: 'stars' });
-  const [data, setData] = useState({ catalog: [], repoSkills: [], total: 0 });
-  const [libQ, setLibQ] = useState('短剧');
+  const [libQ, setLibQ] = useState('');
+  const [libSeg, setLibSeg] = useState('catalog');   // catalog = 平台快照（先），repo = 合集条目（后）
+  const [libPage, setLibPage] = useState(1);
+  const [libSize, setLibSize] = useState(200);       // 默认 200：只渲染当页，不拉全表
+  const [lib, setLib] = useState(null);              // { segment,page,pageSize,total,pages,totals,rows }
   const [libLoading, setLibLoading] = useState(false);
+  const [libQSent, setLibQSent] = useState('');      // 已提交的搜索词：列表 / 导出 / 命中提示都跟它走，不跟输入框走
 
   /* ---- GitHub 榜单 ---- */
   const [ghBoard, setGhBoard] = useState('stars');
@@ -150,16 +197,33 @@ export default function Home() {
     try { const r = await fetch('/api/stats'); const d = await r.json(); if (d.ok) setStats(d); } catch {}
   }, []);
 
-  const loadLibrary = useCallback(async () => {
+  /* libQ 的镜像：loadLibrary 从这里读搜索词，避免每敲一个字都触发整页重拉 */
+  const libQRef = useRef('');
+  useEffect(() => { libQRef.current = libQ; }, [libQ]);
+  const loadLibrary = useCallback(async (over = {}) => {
+    /* 搜索词走 ref：否则 libQ 进 deps 会让「每敲一个字」都重拉一页 1000 条。
+       现在只有回车 / 点检索才改结果集，筛选器、翻页、换段才自动重拉。 */
+    const q = String(over.q ?? libQRef.current).trim();
     setLibLoading(true);
-    const qs = new URLSearchParams({ ...filters, ...(libQ ? { q: libQ } : {}) });
+    const qs = new URLSearchParams({
+      ...filters,
+      segment: libSeg,
+      page: String(over.page ?? libPage),
+      pageSize: String(libSize),
+    });
+    if (q) qs.set('q', q);
     try {
       const r = await fetch(`/api/skills?${qs}`);
       const d = await r.json();
-      setData({ catalog: d.catalog || [], repoSkills: d.repoSkills || [], total: d.total || 0 });
+      if (d.ok) { setLib(d); setLibQSent(q); } else flash(`加载失败：${d.error}`);
     } catch { flash('加载失败'); }
     setLibLoading(false);
-  }, [filters, libQ]);
+  }, [filters, libSeg, libPage, libSize]);
+
+  /* 段切换 / 翻页 / 改筛选都要回到第 1 页 */
+  const goSeg = useCallback((s) => { setLibSeg(s); setLibPage(1); }, []);
+  const goPage = useCallback((p) => setLibPage(p), []);
+  const applyFilter = useCallback((patch) => { setFilters((f) => ({ ...f, ...patch })); setLibPage(1); }, []);
 
   const loadGithub = useCallback(async () => {
     setGhLoading(true);
@@ -241,6 +305,34 @@ export default function Home() {
   useEffect(() => { if (tab === 'github') loadGithub(); }, [tab, loadGithub]);
   useEffect(() => { if (tab === 'github') loadGithub(); }, [ghBoard]); // eslint-disable-line
 
+  /* 分页状态写进地址栏（可分享 / 刷新不丢页）；带 ?lib=1 的链接直接进库内检索 */
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const p = new URLSearchParams(window.location.search);
+    if (!p.get('lib')) return;
+    setTab('library');
+    if (p.get('seg') === 'repo') setLibSeg('repo');
+    if (['200', '500', '1000'].includes(p.get('ps'))) setLibSize(Number(p.get('ps')));
+    if (p.get('page')) setLibPage(Math.max(1, Number(p.get('page')) || 1));
+    if (p.get('q')) setLibQ(p.get('q'));
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || tab !== 'library') return;
+    const u = new URL(window.location.href);
+    u.searchParams.set('lib', '1');
+    u.searchParams.set('seg', libSeg);
+    u.searchParams.set('page', String(libPage));
+    u.searchParams.set('ps', String(libSize));
+    if (libQSent) u.searchParams.set('q', libQSent);
+    else u.searchParams.delete('q');
+    window.history.replaceState(null, '', u);
+  }, [tab, libSeg, libPage, libSize, libQSent]);
+
+  useEffect(() => {
+    if (tab === 'library') window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [libPage, libSeg]); // eslint-disable-line
+
   /* ---------------- 交互 ---------------- */
 
   const openRepo = async (fullName) => {
@@ -299,6 +391,22 @@ export default function Home() {
     const bad = (s) => (s.unavailable || s.timeout ? 1 : 0);
     return [...sections].sort((a, b) => bad(a) - bad(b));
   }, [sections]);
+  /* 库内检索：两段总数（不管当前在哪一段都要有，页头要写清楚 14069 = 11417 + 2652） */
+  const libTotals = lib?.totals || { all: 0, catalog: 0, repo: 0 };
+  const libRows = lib?.rows || [];
+  const libPageNow = lib?.page || 1;
+  const libPages = lib?.pages || 1;
+  const libTotal = lib?.total || 0;
+  /* 导出：跟随当前条件（含已提交的搜索词），不分页、不设上限——一颗按钮装下全部命中行。
+     空筛选值不进 URL，免得导出的 query string 里挂一串 platform=&type=。 */
+  const exportHref = useMemo(() => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) if (v) qs.set(k, v);
+    if (libQSent) qs.set('q', libQSent);
+    const s = qs.toString();
+    return `/api/skills/export${s ? `?${s}` : ''}`;
+  }, [filters, libQSent]);
+
   const showIdeaPlaceholder = looksIdea(q);
 
   /* ---------------- 渲染 ---------------- */
@@ -367,7 +475,7 @@ export default function Home() {
               </svg>
               <span>Skill 雷达</span>
               <span className="brand-sub">· 短剧</span>
-              <i className="ver">v0.07.0</i>
+              <i className="ver">v0.08.0</i>
             </div>
           </div>
           <div className="topbar-right">
@@ -520,7 +628,7 @@ export default function Home() {
         </>
       )}
 
-      {/* ================= 库内检索 ================= */}
+      {/* ================= 库内检索（v0.08：两段分区 + 服务端分页 + 全量导出） ================= */}
       {tab === 'library' && (
         <>
           <div className="panel search-panel">
@@ -529,36 +637,89 @@ export default function Home() {
                 stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
               </svg>
-              <input type="text" value={libQ} onChange={(e) => setLibQ(e.target.value)}
+              <input type="text" value={libQ}
+                onChange={(e) => { setLibQ(e.target.value); setLibPage(1); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') loadLibrary(); }}
-                placeholder="在已落库的快照里检索…" />
+                placeholder="留空即列出全部已落库记录，输入词则缩小范围…" />
               <button className="btn" onClick={loadLibrary} disabled={libLoading}>{libLoading ? '检索中…' : '检索库内'}</button>
             </div>
             <div className="filters">
-              <select value={filters.platform} onChange={(e) => setFilters((f) => ({ ...f, platform: e.target.value }))}>
+              <select value={filters.platform} onChange={(e) => applyFilter({ platform: e.target.value })}>
                 <option value="">全部平台</option>
                 {stats?.platforms?.map((p) => <option key={p.platform} value={p.platform}>{PLATFORM_LABEL[p.platform] || p.platform} ({p.n})</option>)}
               </select>
-              <select value={filters.type} onChange={(e) => setFilters((f) => ({ ...f, type: e.target.value }))}>
+              <select value={filters.type} onChange={(e) => applyFilter({ type: e.target.value })}>
                 <option value="">全部类型</option>
                 {['剧本', '分镜', '视频prompt', '角色设定', '文案', '其他'].map((x) => <option key={x}>{x}</option>)}
               </select>
-              <select value={filters.minQuality} onChange={(e) => setFilters((f) => ({ ...f, minQuality: e.target.value }))}>
+              <select value={filters.minQuality} onChange={(e) => applyFilter({ minQuality: e.target.value })}>
                 <option value="">全部质量</option>{[5, 4, 3].map((x) => <option key={x} value={x}>≥ {x} 分</option>)}
               </select>
-              <select value={filters.sort} onChange={(e) => setFilters((f) => ({ ...f, sort: e.target.value }))}>
+              <select value={filters.sort} onChange={(e) => applyFilter({ sort: e.target.value })}>
                 <option value="stars">按 Stars</option><option value="quality">按质量分</option><option value="seen">按入库时间</option>
               </select>
-              <label><input type="checkbox" checked={filters.starred === '1'} onChange={(e) => setFilters((f) => ({ ...f, starred: e.target.checked ? '1' : '' }))} /> 只看收藏</label>
+              <label><input type="checkbox" checked={filters.starred === '1'}
+                onChange={(e) => applyFilter({ starred: e.target.checked ? '1' : '' })} /> 只看收藏</label>
+              {/* v0.08：筛选器只管平台快照——合集条目没有平台/类型/质量/收藏这些字段 */}
+              <span className="muted" style={{ fontSize: 12 }}>平台 / 类型 / 质量 / 收藏 只作用于平台快照</span>
             </div>
           </div>
-          <div className="result-head">共 {data.total} 条 · 平台快照 {data.catalog.length} · GitHub 合集条目 {data.repoSkills.length}</div>
-          {libLoading ? <div className="empty">加载中…</div> : data.catalog.length === 0 && data.repoSkills.length === 0 ? (
-            <div className="empty">暂无数据。先跑 <code>npm run aggregate</code> 采集。</div>
+
+          <div className="lib-bar">
+            <div className="seg">
+              <button className={libSeg === 'catalog' ? 'active' : ''} onClick={() => goSeg('catalog')}>
+                平台快照 · {libTotals.catalog}
+              </button>
+              <button className={libSeg === 'repo' ? 'active' : ''} onClick={() => goSeg('repo')}>
+                合集条目 · {libTotals.repo}
+              </button>
+            </div>
+            <div className="lib-bar-right">
+              <span className="muted">每页</span>
+              <select value={libSize} onChange={(e) => { setLibSize(Number(e.target.value)); setLibPage(1); }}>
+                {[200, 500, 1000].map((n) => <option key={n} value={n}>{n} 条</option>)}
+              </select>
+              {/* 一颗按钮：跟随当前条件，一次装下全部命中行（不分页、不设上限） */}
+              <a className="btn ghost" href={exportHref} download title="按当前条件导出全部命中行，不分页">
+                导出 Excel（{libTotals.all} 条）
+              </a>
+            </div>
+          </div>
+
+          <div className="result-head">
+            共 {libTotals.all} 条 · 合集条目 {libTotals.repo} · 平台快照 {libTotals.catalog}
+            {libQSent ? ` · 命中「${libQSent}」` : ''} · 当前看 {libSeg === 'catalog' ? '平台快照' : '合集条目'}
+          </div>
+
+          {libLoading && !lib ? <div className="empty">加载中…</div> : libTotal === 0 ? (
+            <div className="empty">
+              {libQSent ? `「${libQSent}」在当前条件下没有命中，换个词或清空筛选器。` : '暂无数据，先跑 npm run aggregate 采集。'}
+            </div>
           ) : (
             <>
               <div className="skill-grid">
-                {data.catalog.map((s) => (
+                {libRows.map((s) => (s.kind === 'repo' ? (
+                  /* 合集条目：11417 条，点开看它所在的仓库清单 */
+                  <div key={`r${s.id}`} className="skill-card" onClick={() => openRepo(`${s.owner}/${s.repo}`)}
+                    title="点开看这个仓库的清单">
+                    <div className="row1">
+                      <div>
+                        <div className="repo">{s.skill_name}</div>
+                        <div className="path">{s.owner}/{s.repo} · ★ {fmtStars(s.repo_stars)}</div>
+                      </div>
+                      <span className="chip">合集</span>
+                    </div>
+                    <div className="one-liner">{descOf(s, 120) || '（无描述）'}</div>
+                    <div className="chips">
+                      <span className="chip platform">README 清单</span>
+                      {s.description_zh ? <span className="chip tool">已译</span> : null}
+                    </div>
+                    {s.skill_url && (
+                      <a className="mini-link" href={s.skill_url} target="_blank" rel="noreferrer"
+                        onClick={(e) => e.stopPropagation()}>打开 ↗</a>
+                    )}
+                  </div>
+                ) : (
                   <div key={`c${s.id}`} className="skill-card" onClick={() => openDetail(s.id)}>
                     <div className="row1">
                       <div><div className="repo">{s.name}</div><div className="path">★ {fmtStars(s.stars)} · {s.source_repo || '无来源'}</div></div>
@@ -575,21 +736,10 @@ export default function Home() {
                       {s.tools_used?.slice(0, 2).map((c) => <span key={c} className="chip tool">{c}</span>)}
                     </div>
                   </div>
-                ))}
+                )))}
               </div>
-              {data.repoSkills.length > 0 && (
-                <div className="panel" style={{ marginTop: 20 }}>
-                  <h2>GitHub 合集监控命中（{data.repoSkills.length}）</h2>
-                  <div className="repo-list">
-                    {data.repoSkills.slice(0, 50).map((s) => (
-                      <div key={s.id} className="version">
-                        <a href={s.skill_url} target="_blank" rel="noreferrer">{s.owner}/{s.repo} · {s.skill_name}</a>
-                        <span>{descOf(s, 60)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <Pager page={libPageNow} pages={libPages} total={libTotal}
+                pageSize={lib?.pageSize || libSize} onPage={goPage} />
             </>
           )}
         </>
@@ -650,6 +800,8 @@ export default function Home() {
       {tab === 'monitor' && stats && (
         <>
           <div className="stats-grid">
+            {/* v0.08：库内条目总量放在第一位，跟库内检索页的「共 N 条」同一个口径（实际值相加，不写死） */}
+            <div className="stat-card"><div className="label">库内条目总量</div><div className="value accent">{(stats.catalog.total || 0) + (stats.repoSkills || 0)}</div><div className="foot">合集 {stats.repoSkills} · 快照 {stats.catalog.total}</div></div>
             <div className="stat-card"><div className="label">平台快照</div><div className="value accent">{stats.catalog.total}</div><div className="foot">已分析 {stats.catalog.analyzed} · 待分析 {stats.catalog.pending}</div></div>
             <div className="stat-card"><div className="label">GitHub 仓库池</div><div className="value accent2">{stats.github?.repos ?? 0}</div><div className="foot">趋势命中 {stats.github?.trending ?? 0} · 快照 {stats.github?.snapshotDays ?? 0} 天</div></div>
             <div className="stat-card"><div className="label">README 监控</div><div className="value">{stats.watches.checked}/{stats.watches.total}</div><div className="foot">已检查 / 清单总数</div></div>

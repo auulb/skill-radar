@@ -21,3 +21,4 @@ local-skills/
 .tmp/
 .workbuddy/
 .next-build*/
+.next-0*/

@@ -13,56 +13,158 @@ function hydrate(row) {
   };
 }
 
-/** 跨聚合结果 + 仓库条目统一搜索 */
-export async function searchAll(filters = {}) {
-  const { q = '', platform = '', tag = '', tool = '', type = '', minQuality = '', starred = '', unanalyzed = '', sort = 'stars', limit = 200 } = filters;
+/* ---------- v0.08：库内检索（两段分区 + 服务端分页） ---------- */
 
-  // ---- 聚合结果 ----
-  const catWhere = ['1=1'];
-  const catArgs = [];
-  /* v0.07：description_zh 必须进 WHERE。v0.06 只 LIKE 英文 description，
-     导致库里 9004 条中文译文检索价值为零——用户搜「视频生成」一条都命中不了。
-     注意：这里每加一个 ? 就要同步加一个 catArgs.push(like)，否则参数个数对不上直接 500。 */
+/* 页大小只允许三档，避免 URL 被改成 pageSize=999999 把库一次全吐出来。
+   默认 200：渲染只吃当页的 200 行（LIMIT/OFFSET 只查这一段，不扫全表），
+   导出才走全量查询——两者共用同一套 WHERE，只是有没有 LIMIT 的区别。 */
+export const PAGE_SIZES = [200, 500, 1000];
+export const DEFAULT_PAGE_SIZE = 200;
+
+const clampInt = (v, def, min, max) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(Math.max(Math.trunc(n), min), max) : def;
+};
+
+/**
+ * 平台快照的 WHERE。
+ * v0.07：description_zh 必须进 WHERE。v0.06 只 LIKE 英文 description，
+ * 导致库里 9004 条中文译文检索价值为零——用户搜「视频生成」一条都命中不了。
+ * 注意：这里每加一个 ? 就要同步加一个 args.push，否则参数个数对不上直接 500。
+ */
+function catalogWhere(f = {}) {
+  const { q = '', platform = '', tag = '', tool = '', type = '', minQuality = '', starred = '', unanalyzed = '' } = f;
+  const where = ['1=1'];
+  const args = [];
   if (q) {
-    catWhere.push('(name LIKE ? OR description LIKE ? OR description_zh LIKE ? OR one_liner LIKE ? OR source_repo LIKE ?)');
+    where.push('(name LIKE ? OR description LIKE ? OR description_zh LIKE ? OR one_liner LIKE ? OR source_repo LIKE ?)');
     const like = `%${q}%`;
-    catArgs.push(like, like, like, like, like);
+    args.push(like, like, like, like, like);
   }
-  if (platform) { catWhere.push('platform=?'); catArgs.push(platform); }
-  if (tag) { catWhere.push('capabilities LIKE ?'); catArgs.push(`%"${tag}"%`); }
-  if (tool) { catWhere.push('tools_used LIKE ?'); catArgs.push(`%"${tool}"%`); }
-  if (type) { catWhere.push('content_type=?'); catArgs.push(type); }
-  if (minQuality) { catWhere.push('skill_quality>=?'); catArgs.push(Number(minQuality)); }
-  if (starred === '1') catWhere.push('is_starred=1');
-  if (unanalyzed === '1') catWhere.push('analyzed_at IS NULL');
+  if (platform) { where.push('platform=?'); args.push(platform); }
+  if (tag) { where.push('capabilities LIKE ?'); args.push(`%"${tag}"%`); }
+  if (tool) { where.push('tools_used LIKE ?'); args.push(`%"${tool}"%`); }
+  if (type) { where.push('content_type=?'); args.push(type); }
+  if (minQuality) { where.push('skill_quality>=?'); args.push(Number(minQuality)); }
+  if (starred === '1') where.push('is_starred=1');
+  if (unanalyzed === '1') where.push('analyzed_at IS NULL');
+  return { sql: where.join(' AND '), args };
+}
 
-  const catSort = { stars: 'stars DESC', quality: 'skill_quality DESC', seen: 'last_seen_at DESC' }[sort] || 'stars DESC';
-  const catRes = await db.execute({
-    sql: `SELECT id,platform,name,description,description_zh,category,stars,source_repo,source_url,query,
-          one_liner,capabilities,tools_used,content_type,skill_quality,analyzed_at,
-          is_starred,local_path,first_seen_at,last_seen_at
-          FROM catalog_items WHERE ${catWhere.join(' AND ')} ORDER BY ${catSort} LIMIT ?`,
-    args: [...catArgs, Math.min(Number(limit), 500)],
-  });
-  const catalog = catRes.rows.map((r) => hydrate({ ...r, kind: 'catalog' }));
-
-  // ---- 仓库监控条目 ----
-  const repoWhere = ['1=1'];
-  const repoArgs = [];
+/**
+ * 合集条目的 WHERE。只有搜索词生效——平台/类型/质量/收藏这四个筛选器
+ * 对 repo_skills 根本没有对应字段，硬塞进去只会得到 0 行。
+ */
+function repoWhere(f = {}) {
+  const { q = '' } = f;
+  const where = ['1=1'];
+  const args = [];
   if (q) {
-    /* 同上：description_zh 必须进 WHERE，且参数个数要跟着 +1 */
-    repoWhere.push('(skill_name LIKE ? OR description LIKE ? OR description_zh LIKE ? OR raw_line LIKE ?)');
+    where.push('(rs.skill_name LIKE ? OR rs.description LIKE ? OR rs.description_zh LIKE ? OR rs.raw_line LIKE ?)');
     const like = `%${q}%`;
-    repoArgs.push(like, like, like, like);
+    args.push(like, like, like, like);
   }
-  const repoRes = await db.execute({
-    sql: `SELECT id,owner,repo,skill_name,skill_url,description,description_zh,stars,first_seen_at,last_seen_at
-          FROM repo_skills WHERE ${repoWhere.join(' AND ')} ORDER BY first_seen_at DESC LIMIT ?`,
-    args: [...repoArgs, Math.min(Number(limit), 500)],
-  });
-  const repoSkills = repoRes.rows.map((r) => ({ ...r, kind: 'repo' }));
+  return { sql: where.join(' AND '), args };
+}
 
-  return { catalog, repoSkills, total: catalog.length + repoSkills.length };
+/* 排序一律以 id 收尾：repo_skills 的 stars 全是 0、first_seen_at 只有 8401 个不同值，
+   不带唯一键的 ORDER BY 在 LIMIT/OFFSET 下翻页必然重复漏条。 */
+const CATALOG_SORTS = {
+  stars: 'stars DESC, id ASC',
+  quality: 'skill_quality DESC, stars DESC, id ASC',
+  seen: 'first_seen_at DESC, id ASC',
+};
+/* 合集条目没法按自己的 stars 排（全 0）→ 反查所属仓库的 star，热仓清单优先，
+   同仓内按条目名字母序，stable 且能把同一仓库的条目聚在一起 */
+const REPO_SORT = "COALESCE(g.stars,0) DESC, rs.skill_name COLLATE NOCASE ASC, rs.id ASC";
+
+const CATALOG_COLS = `id,platform,name,description,description_zh,category,stars,source_repo,source_url,query,
+  one_liner,capabilities,tools_used,content_type,skill_quality,analyzed_at,
+  is_starred,local_path,first_seen_at,last_seen_at`;
+
+const REPO_COLS = `rs.id,rs.owner,rs.repo,rs.skill_name,rs.skill_url,rs.description,rs.description_zh,
+  COALESCE(g.stars,0) AS repo_stars,rs.first_seen_at,rs.last_seen_at`;
+
+const REPO_FROM = `FROM repo_skills rs
+  LEFT JOIN github_repos g ON g.full_name = rs.owner || '/' || rs.repo`;
+
+/**
+ * 库内检索：一次只返回一段（segment）的一页，但两段的总数都算出来，
+ * 好让页头写「共 14069 · 合集 11417 · 快照 2652」。
+ */
+export async function searchLibrary(filters = {}) {
+  const q = String(filters.q || '').trim();
+  const f = { ...filters, q };
+  const seg = filters.segment === 'repo' ? 'repo' : 'catalog';
+  const size = PAGE_SIZES.includes(Number(filters.pageSize)) ? Number(filters.pageSize) : DEFAULT_PAGE_SIZE;
+
+  const cat = catalogWhere(f);
+  const rep = repoWhere(f);
+
+  const [catCnt, repCnt] = await Promise.all([
+    db.execute({ sql: `SELECT COUNT(*) AS n FROM catalog_items WHERE ${cat.sql}`, args: cat.args }),
+    db.execute({ sql: `SELECT COUNT(*) AS n FROM repo_skills rs WHERE ${rep.sql}`, args: rep.args }),
+  ]);
+
+  const totals = {
+    catalog: Number(catCnt.rows[0]?.n || 0),
+    repo: Number(repCnt.rows[0]?.n || 0),
+  };
+  totals.all = totals.catalog + totals.repo;
+
+  const total = seg === 'catalog' ? totals.catalog : totals.repo;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const page = clampInt(filters.page, 1, 1, pages);
+  const offset = (page - 1) * size;
+
+  let rows = [];
+  if (total > 0) {
+    const res = seg === 'catalog'
+      ? await db.execute({
+        sql: `SELECT ${CATALOG_COLS} FROM catalog_items WHERE ${cat.sql}
+              ORDER BY ${CATALOG_SORTS[filters.sort] || CATALOG_SORTS.stars} LIMIT ? OFFSET ?`,
+        args: [...cat.args, size, offset],
+      })
+      : await db.execute({
+        sql: `SELECT ${REPO_COLS} ${REPO_FROM} WHERE ${rep.sql} ORDER BY ${REPO_SORT} LIMIT ? OFFSET ?`,
+        args: [...rep.args, size, offset],
+      });
+    rows = seg === 'catalog'
+      ? res.rows.map((r) => hydrate({ ...r, kind: 'catalog' }))
+      : res.rows.map((r) => ({ ...r, kind: 'repo' }));
+  }
+
+  return { q, segment: seg, page, pageSize: size, total, pages, totals, rows };
+}
+
+/**
+ * 导出用的全量命中（不分页、不设上限）。
+ * 返回两段原始行，不截断——xlsx 在 route 里现拼。
+ */
+export async function libraryExportRows(filters = {}) {
+  const q = String(filters.q || '').trim();
+  const f = { ...filters, q };
+  const cat = catalogWhere(f);
+  const rep = repoWhere(f);
+
+  const [catRes, repRes] = await Promise.all([
+    db.execute({
+      sql: `SELECT ${CATALOG_COLS} FROM catalog_items WHERE ${cat.sql}
+            ORDER BY ${CATALOG_SORTS[filters.sort] || CATALOG_SORTS.stars}`,
+      args: cat.args,
+    }),
+    db.execute({
+      sql: `SELECT ${REPO_COLS} ${REPO_FROM} WHERE ${rep.sql} ORDER BY ${REPO_SORT}`,
+      args: rep.args,
+    }),
+  ]);
+
+  return {
+    q,
+    catalog: catRes.rows,
+    repo: repRes.rows,
+    totals: { catalog: catRes.rows.length, repo: repRes.rows.length, all: catRes.rows.length + repRes.rows.length },
+  };
 }
 
 export async function getCatalogItem(id) {

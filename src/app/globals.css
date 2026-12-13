@@ -546,6 +546,82 @@ header.top h1 span { color: var(--accent); }
 /* ---------- 结果区 ---------- */
 .result-head { color: var(--text-muted); font-size: 0.78rem; margin-bottom: 12px;
   font-variant-numeric: tabular-nums; }
+
+/* ---------- v0.08：库内检索的分段条（平台快照 / 合集条目 + 每页条数 + 导出） ---------- */
+.lib-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 16px 0 10px;
+}
+.lib-bar-right { display: flex; align-items: center; gap: 8px; }
+.lib-bar-right .muted { font-size: 0.75rem; }
+.lib-bar-right select {
+  background: var(--bg-elevated);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.lib-bar-right select:focus { border-color: var(--accent); outline: none; }
+.lib-bar-right .btn { font-size: 0.78rem; padding: 7px 12px; }
+
+/* ---------- 分页条：首页/上页/页码窗口/下页/末页 + 跳页 ---------- */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 22px 0 8px;
+  padding: 11px 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.pager-info { color: var(--text-muted); font-size: 0.76rem; font-family: var(--mono);
+  font-variant-numeric: tabular-nums; }
+.pager-info b { color: var(--text); font-weight: 700; }
+.pager-btns { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.pager-btns button, .pager-jump button {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  min-width: 32px;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.pager-btns button:hover:not(:disabled), .pager-jump button:hover:not(:disabled) {
+  border-color: var(--border-strong); color: var(--text);
+}
+.pager-btns button.active {
+  background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 700;
+}
+.pager-btns button:disabled, .pager-jump button:disabled { opacity: 0.35; cursor: not-allowed; }
+.pager-gap { color: var(--text-muted); font-size: 0.74rem; padding: 0 2px; }
+.pager-jump { display: flex; align-items: center; gap: 5px; }
+.pager-jump input {
+  width: 62px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+}
+.pager-jump input:focus { border-color: var(--accent); outline: none; }
+.pager-jump input::placeholder { color: var(--text-muted); }
 .plat-result { margin-top: 26px; }
 .plat-result-head {
   display: flex;
