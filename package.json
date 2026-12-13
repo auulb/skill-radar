@@ -13,6 +13,7 @@
     "aggregate:watch": "node scripts/aggregate.mjs --mode=watch",
     "analyze": "node scripts/analyze.mjs",
     "backfill": "node scripts/backfill.mjs",
+    "vacuum": "node scripts/vacuum.mjs",
     "pipeline": "npm run aggregate && npm run analyze",
     "discover": "node scripts/discover.mjs",
     "watch": "node scripts/watch.mjs"
