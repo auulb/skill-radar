@@ -13,3 +13,6 @@ local-skills/
 *.log
 .DS_Store
 .vercel
+
+.vercel
+.env*

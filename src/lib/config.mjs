@@ -5,13 +5,17 @@ import dotenv from 'dotenv';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '../..');
 
+/* 打包后的服务端代码 import.meta.url 会指向构建产物目录，
+   相对路径一律以进程工作目录（项目根 / Vercel 的 /var/task）为准。 */
+export const APP_CWD = process.cwd();
+
 dotenv.config({ path: path.join(ROOT, '.env') });
 
 function resolveDbUrl(raw) {
-  if (!raw) return `file:${path.join(ROOT, 'data', 'skills.db')}`;
+  if (!raw) return `file:${path.join(APP_CWD, 'data', 'skills.db')}`;
   if (raw.startsWith('file:')) {
     let p = raw.slice(5);
-    if (!path.isAbsolute(p)) p = path.resolve(ROOT, p);
+    if (!path.isAbsolute(p)) p = path.resolve(APP_CWD, p);
     return `file:${p}`;
   }
   return raw; // libsql:// (Turso 二期)
