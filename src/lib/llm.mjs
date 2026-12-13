@@ -1,4 +1,5 @@
 import { config } from './config.mjs';
+import { firstSentence } from './translate-rule.mjs';
 
 const SYSTEM_PROMPT = `你是一个短剧创作工具生态的分析师。阅读给定的 SKILL.md 内容，输出严格的 JSON（不要 markdown 代码块，不要多余文字），字段如下：
 {
@@ -74,11 +75,15 @@ const PLAN_PROMPT = `你是短剧/短视频创作领域的检索式生成器。�
 只输出 JSON，无多余文字：{"clusters":["key"],"queries":["english query"]}
 要求：queries 2~4 条，全英文小写，每条不超过 4 个词，按期望召回从高到低排序；不要中文，不要解释。`;
 
-const TRANSLATE_PROMPT = `把每条英文 skill 描述压成中文短句（不超过 40 个汉字），保留工具/产品原名（如 Seedance、Claude）。
-输入是 JSON 字符串数组，输出等长的 JSON 字符串数组，只输出数组本身，不要解释。`;
+// v0.07：独立用一次一句话摘要。v0.06 的「输入是数组、输出是裸数组」有两个问题：
+//   ① 模型加一句「以下是结果：」，整批 32 条解析失败 → 整批重试 → 输入 token 白烧两遍
+//   ② 上游描述其实是「Use when the user asks to…」这种触发条件长文，直译出来全是套话
+const TRANSLATE_PROMPT = `把每条英文 skill 描述压成一句中文（不超过 40 个汉字），保留工具/产品原名（如 Seedance、Claude、MCP）。
+忽略 "Use when the user asks to…" / "This skill should be used when…" 这类触发条件套话，直接说这个 skill 能做什么。
+输入是 JSON 字符串数组，输出 JSON 对象：{"zh":["...","..."]}，zh 与输入等长、顺序一致。只输出该 JSON，不要解释。`;
 
-/** 通用 chat 调用（尽量少的 token） */
-async function chatJson({ system, user, maxTokens, temperature = 0 }) {
+/** 通用 chat 调用（尽量少的 token；json=true 时强制 JSON 输出） */
+async function chatJson({ system, user, maxTokens, temperature = 0, json = false }) {
   if (!config.llm.apiKey) throw new Error('未配置 LLM_API_KEY');
   const res = await fetch(`${config.llm.baseUrl.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
@@ -88,6 +93,7 @@ async function chatJson({ system, user, maxTokens, temperature = 0 }) {
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
       temperature,
       max_tokens: maxTokens,
+      ...(json ? { response_format: { type: 'json_object' } } : {}),
     }),
   });
   if (!res.ok) throw new Error(`LLM ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
@@ -117,23 +123,34 @@ export async function planQueries(input) {
 }
 
 /**
- * 批量英译中（只翻首屏可见的、且别处没有中文副本的）
+ * 批量英译中
+ * 送翻前先取首句 + 上限 220 字符（见 translate-rule.mjs 的 firstSentence）：
+ * 输出恒定只有 40 汉字，喂全文只换来更贵的输入。
  * @param {string[]} texts 英文描述
  * @returns {{list:string[], tokensIn:number, tokensOut:number}}
  */
 export async function translateBatch(texts) {
-  const arr = texts.map((t) => String(t || '').slice(0, 220));
+  const arr = texts.map((t) => firstSentence(t, 220));
   const { text, tokensIn, tokensOut } = await chatJson({
     system: TRANSLATE_PROMPT,
     user: JSON.stringify(arr),
-    maxTokens: Math.min(120 * arr.length + 40, 1600),
+    /* 每条 40 汉字 ≈ 40 token；留足余量，输出被截断就是整批解析失败 */
+    maxTokens: 80 * arr.length + 60,
+    json: true,
   });
   let out = [];
   try {
-    const start = text.indexOf('[');
-    const end = text.lastIndexOf(']');
-    out = JSON.parse(text.slice(start, end + 1));
-  } catch { out = []; }
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) out = parsed;
+    else if (Array.isArray(parsed?.zh)) out = parsed.zh;
+  } catch {
+    /* 兜底：模型若仍返回裸数组或被 ``` 包裹，退化成切片解析 */
+    try {
+      const start = text.indexOf('[');
+      const end = text.lastIndexOf(']');
+      out = JSON.parse(text.slice(start, end + 1));
+    } catch { out = []; }
+  }
   const list = arr.map((_, i) => (typeof out[i] === 'string' ? out[i].slice(0, 80) : ''));
   return { list, tokensIn, tokensOut };
 }

@@ -67,7 +67,25 @@ jobs:
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          TRANSLATE_MAX_TOKENS: '200000'
         continue-on-error: true
+
+      # 这个步骤存在的唯一理由：上一行是 continue-on-error，配错 secret 会静默失败、
+      # 页面绿勾但英文照旧。审计零 token（纯 SQL + 本地正则），跑完把结果写进 Step Summary。
+      - name: 英文残留审计（0 token）
+        if: always()
+        run: |
+          node scripts/audit-zh.mjs | tee /tmp/audit.txt
+          {
+            echo "### 中文覆盖率审计"
+            echo '```'
+            cat /tmp/audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          n=$(grep -o 'RESIDUAL=[0-9]*' /tmp/audit.txt | tail -1 | cut -d= -f2)
+          if [ -n "$n" ] && [ "$n" != "0" ]; then
+            echo "::warning::仍有 $n 条英文描述未中文化，检查 translate 步骤与 LLM secret"
+          fi
 
       - name: 压缩数据库（减少 git 历史膨胀）
         run: npm run vacuum

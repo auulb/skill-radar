@@ -367,7 +367,7 @@ export default function Home() {
               </svg>
               <span>Skill 雷达</span>
               <span className="brand-sub">· 短剧</span>
-              <i className="ver">v0.06.1</i>
+              <i className="ver">v0.07.0</i>
             </div>
           </div>
           <div className="topbar-right">
@@ -564,7 +564,9 @@ export default function Home() {
                       <div><div className="repo">{s.name}</div><div className="path">★ {fmtStars(s.stars)} · {s.source_repo || '无来源'}</div></div>
                       <button className={`star-btn ${s.is_starred ? 'on' : ''}`} onClick={(e) => toggleStar(e, s)}>{s.is_starred ? '★' : '☆'}</button>
                     </div>
-                    <div className="one-liner">{txt(s.one_liner) || txt(s.description).slice(0, 100)}</div>
+                    {/* v0.07：LLM 摘要 > 入库译文 > 原文截断。1184 条既没摘要也没译文的
+                        卡片此前直接把英文原文怼给用户，现在译文补上了就优先用它 */}
+                    <div className="one-liner">{txt(s.one_liner) || descOf(s, 100)}</div>
                     <div className="chips">
                       <span className="chip platform">{PLATFORM_LABEL[s.platform] || s.platform}</span>
                       {s.skill_quality && <span className="chip quality">质量 {s.skill_quality}</span>}

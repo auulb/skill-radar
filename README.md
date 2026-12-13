@@ -1,8 +1,25 @@
 # 短剧 Skill 雷达（聚合版）
 
-> **版本 v0.06.1** · 线上预览：https://skill-radar-delta.vercel.app
+> **版本 v0.07.0** · 线上预览：https://skill-radar-delta.vercel.app
 
 **核心思路：不爬全量。** 大平台几万个 skill 走**搜索 API**（聚合检索），GitHub 侧只读 README / 趋势页 / 星标快照，两者结果落库 → LLM 打标签 → Web UI 统一检索与发现。
+
+## v0.07 做了什么（补齐 catalog 中文 + 打通中文检索 + token 最小化）
+
+v0.06 只翻了 `github_repos` / `repo_skills`，**`catalog_items` 这张表从来没被翻过**——搜索结果卡片里 1233 条纯英文描述全靠兜底把原文怼给用户。更糟的是 `searchAll` 的 WHERE 子句里根本没有 `description_zh`，意味着库里 9004 条既存译文**检索价值为零**：用户搜「视频生成」，SQL 只在英文 `description` 上做 LIKE，一条都命中不了。
+
+1. **判定规则换血**：v0.06 是「有汉字就算中文」，导致 `Use when the user asks to "script this short video"...` 这类只夹了几个标点的纯英文描述被永久跳过（那 34 条在库里躺了一个月）。改成「**英文词为主即需翻**」：`无汉字` 或 `汉字占比<8% 且英文词≥6`。判定抽成 `src/lib/translate-rule.mjs` 单一真源，存量补翻 / 每周增量 / 残留审计三处共用，不再各写一套。
+2. **补上第三张表**：`catalog_items` 加 `description_zh`（走 `ADD_COLUMNS` 幂等迁移，不重建库），`npm run translate` 新增 `catalog` target。基线审计：1283 条平台快照 + 120 条合集条目 + 11 条仓库说明 = **1414 条待翻**。
+3. **打通中文检索**：`queries.mjs` 两处 WHERE 加 `description_zh`（参数个数同步 +1），前端 `page.jsx` 卡片兜底顺序改成 `one_liner → description_zh → 原文截断`。实测用译文片段「官方片组」能搜到只靠英文描述永远搜不到的那一条。
+4. **token 最小化**（一次性从 ¥0.19 降到 ¥0.06）：
+   - **送翻前取首句 + 上限 220 字符**：catalog 描述 p50 300 字符、最长 2690，但输出恒定只有 40 汉字，喂全文换不到更完整的中文，只换来更贵的输入（输入 token 19.2 万 → 6.2 万）。
+   - **输出改 `{"zh":[...]}` + `response_format: json_object`**：原来要求裸数组，模型加一句「以下是结果」就整批解析失败 → 整批重试 → 那批输入 token 白烧两遍。
+   - **`BATCH` 32→16、`max_tokens` 80n+60**：原来 32 条 × 40 汉字紧贴 1600 天花板，输出一被截断就是整批报废。
+   - **`--max-tokens` 预算闸**（默认 20 万，CI 通过 `TRANSLATE_MAX_TOKENS` 传）：到顶停手记 `partial`，条件带 `description_zh IS NULL`，下周天然续跑。
+   - 顺手修 bug：`--limit` 原来是 `targets.slice()` 且顺序是 repos→skills，加 catalog 后会把它饿死 → 改成三类**轮转合并**、类内按 `first_seen_at` 最旧优先。
+5. **译文不再被丢弃（stale-but-usable）**：v0.06 是「描述变了就置空等补翻」，代价是上游改一个小写字母，中文立刻消失、页面退回英文最长 7 天，同一段文案还被反复重翻。改成**保留旧译文**，宁可滞后一次改版也不让页面闪英文。要纠错就定点 `UPDATE ... SET description_zh=NULL WHERE ...`。
+6. **CI 从「假绿」改成会说话**：这个仓库此前**一个 secret 都没配**，`LLM_API_KEY` 缺失 → `translate` 步骤每次都抛错 → `continue-on-error: true` 吞掉 → Actions 天天绿勾但英文照旧。现在补了 4 条 secret，并新增 `scripts/audit-zh.mjs`：零 token（纯 SQL + 本地正则）、`if: always()`、结果写进 Step Summary、残留>0 打 `::warning::`，`npm run audit:zh` 也能本地跑。
+7. **范围外的明确决定**：`skills` 表 1131 条纯英文**这次不翻**——`grep "FROM skills"` 全仓只在弃用的 `scan.mjs` 里出现过，两条搜索路径（`/api/search/stream` 打实时 API、`/api/skills` 查 catalog+repo_skills）都不读它，翻了没有任何用户可见收益，留到 v3 统一表真正启用时一起做。
 
 ## v0.06 做了什么（可用性排序 + 说明中文化）
 

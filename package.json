@@ -1,6 +1,6 @@
 {
   "name": "skill-radar",
-  "version": "0.06.1",
+  "version": "0.07.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
     "aggregate:search": "node scripts/aggregate.mjs --mode=aggregate",
     "aggregate:watch": "node scripts/aggregate.mjs --mode=watch",
     "analyze": "node scripts/analyze.mjs",
+    "audit:zh": "node scripts/audit-zh.mjs",
     "backfill": "node scripts/backfill.mjs",
     "vacuum": "node scripts/vacuum.mjs",
     "pipeline": "npm run aggregate && npm run analyze && npm run translate",

@@ -20,10 +20,13 @@ export async function searchAll(filters = {}) {
   // ---- 聚合结果 ----
   const catWhere = ['1=1'];
   const catArgs = [];
+  /* v0.07：description_zh 必须进 WHERE。v0.06 只 LIKE 英文 description，
+     导致库里 9004 条中文译文检索价值为零——用户搜「视频生成」一条都命中不了。
+     注意：这里每加一个 ? 就要同步加一个 catArgs.push(like)，否则参数个数对不上直接 500。 */
   if (q) {
-    catWhere.push('(name LIKE ? OR description LIKE ? OR one_liner LIKE ? OR source_repo LIKE ?)');
+    catWhere.push('(name LIKE ? OR description LIKE ? OR description_zh LIKE ? OR one_liner LIKE ? OR source_repo LIKE ?)');
     const like = `%${q}%`;
-    catArgs.push(like, like, like, like);
+    catArgs.push(like, like, like, like, like);
   }
   if (platform) { catWhere.push('platform=?'); catArgs.push(platform); }
   if (tag) { catWhere.push('capabilities LIKE ?'); catArgs.push(`%"${tag}"%`); }
@@ -35,7 +38,7 @@ export async function searchAll(filters = {}) {
 
   const catSort = { stars: 'stars DESC', quality: 'skill_quality DESC', seen: 'last_seen_at DESC' }[sort] || 'stars DESC';
   const catRes = await db.execute({
-    sql: `SELECT id,platform,name,description,category,stars,source_repo,source_url,query,
+    sql: `SELECT id,platform,name,description,description_zh,category,stars,source_repo,source_url,query,
           one_liner,capabilities,tools_used,content_type,skill_quality,analyzed_at,
           is_starred,local_path,first_seen_at,last_seen_at
           FROM catalog_items WHERE ${catWhere.join(' AND ')} ORDER BY ${catSort} LIMIT ?`,
@@ -47,9 +50,10 @@ export async function searchAll(filters = {}) {
   const repoWhere = ['1=1'];
   const repoArgs = [];
   if (q) {
-    repoWhere.push('(skill_name LIKE ? OR description LIKE ? OR raw_line LIKE ?)');
+    /* 同上：description_zh 必须进 WHERE，且参数个数要跟着 +1 */
+    repoWhere.push('(skill_name LIKE ? OR description LIKE ? OR description_zh LIKE ? OR raw_line LIKE ?)');
     const like = `%${q}%`;
-    repoArgs.push(like, like, like);
+    repoArgs.push(like, like, like, like);
   }
   const repoRes = await db.execute({
     sql: `SELECT id,owner,repo,skill_name,skill_url,description,description_zh,stars,first_seen_at,last_seen_at
