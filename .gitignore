@@ -1,6 +1,8 @@
 node_modules/
 .next/
 .next-radar/
+.next-check/
+.next-prev/
 .env
 .env.local
 data/*.db
@@ -18,3 +20,4 @@ local-skills/
 .env*
 .tmp/
 .workbuddy/
+.next-build*/

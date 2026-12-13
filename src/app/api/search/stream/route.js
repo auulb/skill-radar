@@ -1,4 +1,5 @@
 import { runSearch } from '@/lib/search-stream.mjs';
+import { warmupConnectors } from '@/lib/connectors/index.mjs';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -13,6 +14,7 @@ export const maxDuration = 60;
  * 事件类型：plan → platform* → refine → zh? → done
  */
 export async function GET(request) {
+  warmupConnectors(); // 慢源预热，跟本次搜索并行跑
   const url = new URL(request.url);
   const q = (url.searchParams.get('q') || '').trim();
   const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit') || 8), 20));

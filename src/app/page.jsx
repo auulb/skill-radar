@@ -41,12 +41,17 @@ const ROLE_LABEL = { official: '官方', framework: '框架/体系', awesome: '�
 
 const fmtStars = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
 const fmtNum = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0));
-const fmtLedger = (n) => (n === null || n === undefined ? '—' : Number(n).toLocaleString('en-US'));
 const withQ = (tpl, q) => (tpl || '#').replace('{q}', encodeURIComponent((q || '').trim()));
 
 /** 上游描述里带着 &amp; 之类的实体，展示前还原一次（纯展示处理，不改库） */
 const ENT = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#x27;': "'", '&nbsp;': ' ' };
 const txt = (s) => String(s ?? '').replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/g, (m) => ENT[m] ?? m);
+
+/** v0.06：库里的说明统一先取中文（description_zh），没译文再退回原文，前端不用到处挑字段 */
+const descOf = (o, max = 0) => {
+  const s = txt(o?.description_zh || o?.description || '');
+  return max ? s.slice(0, max) : s;
+};
 
 /** 输入是「关键词」还是「一句想法」——决定 placeholder，也提示用户零 LLM 也能用 */
 const IDEA_RE = /我想|我想做|帮我|能不能|有没有|怎么|如何|想要|希望|求个|需要一|给我|适合|推荐|做一个|搞个|做个/i;
@@ -107,6 +112,7 @@ export default function Home() {
   /* ---- 平台矩阵 ---- */
   const [platforms, setPlatforms] = useState([]);
   const [apiCount, setApiCount] = useState(0);
+  const [linkCount, setLinkCount] = useState(0);
 
   /* ---- 库内检索 ---- */
   const [filters, setFilters] = useState({ platform: '', type: '', minQuality: '', starred: '', sort: 'stars' });
@@ -136,7 +142,7 @@ export default function Home() {
     try {
       const r = await fetch('/api/platforms');
       const d = await r.json();
-      if (d.ok) { setPlatforms(d.platforms || []); setApiCount(d.apiCount || 0); }
+      if (d.ok) { setPlatforms(d.platforms || []); setApiCount(d.apiCount || 0); setLinkCount(d.linkCount || 0); }
     } catch { /* 忽略 */ }
   }, []);
 
@@ -283,28 +289,38 @@ export default function Home() {
 
   const skillPlatforms = useMemo(() => platforms.filter((p) => p.group === 'skills'), [platforms]);
   const githubSources = useMemo(() => platforms.filter((p) => p.group === 'github'), [platforms]);
+  /* 平台卡片按可用性分三档展示（数组顺序已经是排好的，这里只是切段） */
+  const skillApi = useMemo(() => skillPlatforms.filter((p) => p.tier === 'api'), [skillPlatforms]);
+  const skillFlaky = useMemo(() => skillPlatforms.filter((p) => p.tier === 'flaky'), [skillPlatforms]);
+  const skillLink = useMemo(() => skillPlatforms.filter((p) => p.tier !== 'api' && p.tier !== 'flaky'), [skillPlatforms]);
   const totalKept = useMemo(() => sections.reduce((n, s) => n + (s.items?.length || 0), 0), [sections]);
+  /* 结果分组按健康度排：有内容的在前，整段回空 / 超时的沉到最后（用户提的「配额耗尽的排后面」） */
+  const orderedSections = useMemo(() => {
+    const bad = (s) => (s.unavailable || s.timeout ? 1 : 0);
+    return [...sections].sort((a, b) => bad(a) - bad(b));
+  }, [sections]);
   const showIdeaPlaceholder = looksIdea(q);
 
   /* ---------------- 渲染 ---------------- */
 
-  const PlatformCard = ({ p }) => (
-    <a className={`plat-card ${p.live ? 'live' : 'link'} ${p.status === 'verify' ? 'verify' : ''}`}
-      href={p.status === 'verify' ? undefined : withQ(p.search, searchedQ || q)}
-      target="_blank" rel="noreferrer"
-      title={p.status === 'verify' ? '入口待核实' : (p.api && !p.live ? `${p.note}（当前环境不可直连）` : p.note)}>
-      <div className="plat-top">
-        <span className="plat-name">{p.name}</span>
-        <span className={`dot ${p.live ? 'on' : 'off'}`} />
-      </div>
-      <div className="plat-meta">{p.scale} · {p.region === 'cn' ? '国内' : '海外'}{p.layer ? ` · ${p.layer}` : ''}</div>
-      <div className="plat-note">{p.note}</div>
-      <div className="plat-foot">
-        {p.status === 'verify' ? '入口待核实' : p.live ? 'API 直连' : '点击跳转搜索'}
-        {p.status !== 'verify' && searchedQ ? ` · 搜「${searchedQ}」↗` : ' ↗'}
-      </div>
-    </a>
-  );
+  const PlatformCard = ({ p }) => {
+    const href = p.search ? withQ(p.search, searchedQ || q) : (p.home || '#');
+    const foot = p.tier === 'api' ? 'API 直连' : p.tier === 'flaky' ? 'API 直连 · 易限流/超时' : '点击跳转搜索';
+    return (
+      <a className={`plat-card ${p.live ? 'live' : 'link'} ${p.tier === 'flaky' ? 'flaky' : ''}`}
+        href={href} target="_blank" rel="noreferrer" title={p.note}>
+        <div className="plat-top">
+          <span className="plat-name">{p.name}</span>
+          <span className={`dot ${p.live ? 'on' : 'off'}`} />
+        </div>
+        <div className="plat-meta">{p.scale} · {p.region === 'cn' ? '国内' : '海外'}{p.layer ? ` · ${p.layer}` : ''}</div>
+        <div className="plat-note">{p.note}</div>
+        <div className="plat-foot">
+          {foot}{p.search && searchedQ ? ` · 搜「${searchedQ}」↗` : ' ↗'}
+        </div>
+      </a>
+    );
+  };
 
   const ResultCard = ({ it }) => {
     const zh = zhMap[it.uid];
@@ -351,7 +367,7 @@ export default function Home() {
               </svg>
               <span>Skill 雷达</span>
               <span className="brand-sub">· 短剧</span>
-              <i className="ver">v0.05</i>
+              <i className="ver">v0.06</i>
             </div>
           </div>
           <div className="topbar-right">
@@ -367,30 +383,6 @@ export default function Home() {
       </header>
 
       <main className="shell app">
-        {/* ---------- 缝隙式台账：一行数字替代原来的灰字副标题 ---------- */}
-        <div className="stats-ledger">
-          <div className="stat-cell">
-            <div className="stat-lbl">入口平台</div>
-            <div className="stat-val">{platforms.length || '—'}</div>
-            <div className="stat-sub">{fmtLedger(apiCount)} 个 API 直连</div>
-          </div>
-          <div className="stat-cell">
-            <div className="stat-lbl">仓库池</div>
-            <div className="stat-val accent">{fmtLedger(stats?.github?.repos)}</div>
-            <div className="stat-sub">趋势命中 {fmtLedger(stats?.github?.trending)} · 快照 {fmtLedger(stats?.github?.snapshotDays)} 天</div>
-          </div>
-          <div className="stat-cell">
-            <div className="stat-lbl">已落库</div>
-            <div className="stat-val">{fmtLedger(stats?.catalog?.total)}</div>
-            <div className="stat-sub">已分析 {fmtLedger(stats?.catalog?.analyzed)} · 待分析 {fmtLedger(stats?.catalog?.pending)}</div>
-          </div>
-          <div className="stat-cell">
-            <div className="stat-lbl">合集条目</div>
-            <div className="stat-val safe">{fmtLedger(stats?.repoSkills)}</div>
-            <div className="stat-sub">awesome 仓库 README 解析</div>
-          </div>
-        </div>
-
       {/* ================= 搜索（v3 首屏） ================= */}
       {tab === 'search' && (
         <>
@@ -402,7 +394,7 @@ export default function Home() {
             </div>
             <h1 className="hero-title">Skills 聚合搜索</h1>
             <div className="hero-sub">
-              一次输入，同时查 claudeskills / SkillMD / ClawHub / SkillsMP / 腾讯 SkillHub / CocoLoop / agentskill / Skillselion / GitHub；
+              一次输入，同时查 claudeskills / SkillMD / ClawHub / SkillsMP / 腾讯 SkillHub / CocoLoop / agentskill / Skillselion；
               各平台重复的只留一份。
             </div>
             <div className="search-row">
@@ -452,49 +444,79 @@ export default function Home() {
 
           {streaming && sections.length === 0 && <div className="empty">正在并行查询各平台…</div>}
 
-          {sections.map((sec) => (
-            <section key={sec.id} className="plat-result">
-              <div className="plat-result-head">
-                <b>{sec.name}</b>
-                {sec.skipped ? <span className="chip skip">未启用</span> : null}
-                {sec.timeout ? <span className="chip err">超时未返回</span> : null}
-                {sec.late ? <span className="chip">迟到补位</span> : null}
-                {!sec.skipped && (
+          {orderedSections.map((sec) => {
+            const dead = sec.unavailable || sec.timeout;
+            const plat = skillPlatforms.find((p) => p.api === sec.id);
+            /* 整段回空（配额 429 / 被风控 / 超时）：折叠成一行，不让它在结果里假装成一个空板块 */
+            if (dead && !sec.items?.length) {
+              return (
+                <div key={sec.id} className="plat-result slim">
+                  <b>{sec.name}</b>
+                  <span className="chip skip">{sec.timeout ? '超时未返回' : '本轮不可用'}</span>
+                  {sec.error && <span className="muted">{sec.error}</span>}
+                  {plat && <a className="mini-link" href={withQ(plat.search, searchedQ)} target="_blank" rel="noreferrer">去该平台搜 ↗</a>}
+                </div>
+              );
+            }
+            return (
+              <section key={sec.id} className="plat-result">
+                <div className="plat-result-head">
+                  <b>{sec.name}</b>
+                  {sec.late ? <span className="chip">迟到补位</span> : null}
+                  {sec.error && <span className="chip err">部分失败：{sec.error}</span>}
                   <span className="muted">
                     {sec.kept ?? 0}/{sec.count ?? 0} 条{sec.ms ? ` · ${sec.ms}ms` : ''}
                     {sec.count > sec.kept ? ` · 其余 ${sec.count - sec.kept} 条与前面重复` : ''}
                   </span>
-                )}
-                {sec.error && !sec.items?.length ? <span className="chip err">失败：{sec.error}</span> : null}
-                {sec.items?.length > 0 && (
-                  <a className="mini-link" href={withQ(skillPlatforms.find((p) => p.api === sec.id)?.search, searchedQ)}
-                    target="_blank" rel="noreferrer">去该平台搜 ↗</a>
-                )}
-              </div>
-              {sec.items?.length > 0 && (
-                <div className="skill-grid">
-                  {sec.items.map((it) => <ResultCard key={`${sec.id}:${it.uid}`} it={it} />)}
+                  {sec.items?.length > 0 && (
+                    <a className="mini-link" href={withQ(plat?.search, searchedQ)}
+                      target="_blank" rel="noreferrer">去该平台搜 ↗</a>
+                  )}
                 </div>
-              )}
-            </section>
-          ))}
+                {sec.items?.length > 0 && (
+                  <div className="skill-grid">
+                    {sec.items.map((it) => <ResultCard key={`${sec.id}:${it.uid}`} it={it} />)}
+                  </div>
+                )}
+              </section>
+            );
+          })}
 
           {!streaming && doneInfo && totalKept === 0 && (
             <div className="empty">
-              没有命中。换个说法，或点上面的意图簇；也可以展开下面的平台矩阵去站内搜。
+              没有命中。换个说法，或点上面的意图簇；也可以直接用下面全部平台的入口去站内搜。
             </div>
           )}
 
-          <details className="panel matrix">
-            <summary>全部 {platforms.length} 个平台入口（{apiCount} 个 API 直连）</summary>
-            <div className="plat-grid">
-              {skillPlatforms.map((p) => <PlatformCard key={p.id} p={p} />)}
+          {/* v0.06：不用点开，全部入口直接摊在页面上；按可用性分档，点哪张卡就直接去对应站点搜 */}
+          <section className="panel matrix-open">
+            <div className="matrix-head">
+              <h2>全部 {platforms.length} 个平台入口</h2>
+              <span className="muted">
+                {apiCount} 个能直连 · {linkCount} 个只能跳转 · 点卡片直接打开对应站点的「{searchedQ || q}」搜索页
+              </span>
             </div>
+
+            <div className="sub-head">能直连 · 搜索会真的去查它们</div>
+            <div className="plat-grid">
+              {skillApi.map((p) => <PlatformCard key={p.id} p={p} />)}
+            </div>
+
+            <div className="sub-head">能连但不稳 · 易超时 / 配额耗尽（结果里排最后）</div>
+            <div className="plat-grid">
+              {skillFlaky.map((p) => <PlatformCard key={p.id} p={p} />)}
+            </div>
+
+            <div className="sub-head">只能跳转 · 点进去用它的站内搜（含闲鱼）</div>
+            <div className="plat-grid">
+              {skillLink.map((p) => <PlatformCard key={p.id} p={p} />)}
+            </div>
+
             <div className="sub-head">GitHub 发现源</div>
             <div className="plat-grid">
               {githubSources.map((p) => <PlatformCard key={p.id} p={p} />)}
             </div>
-          </details>
+          </section>
         </>
       )}
 
@@ -560,7 +582,7 @@ export default function Home() {
                     {data.repoSkills.slice(0, 50).map((s) => (
                       <div key={s.id} className="version">
                         <a href={s.skill_url} target="_blank" rel="noreferrer">{s.owner}/{s.repo} · {s.skill_name}</a>
-                        <span>{txt(s.description).slice(0, 60)}</span>
+                        <span>{descOf(s, 60)}</span>
                       </div>
                     ))}
                   </div>
@@ -613,7 +635,7 @@ export default function Home() {
                       </span>
                     </span>
                     <span className="num"><b>{fmtNum(r.stars)}</b></span>
-                    <span className="desc">{txt(r.description).slice(0, 110)}</span>
+                    <span className="desc" title={descOf(r)}>{descOf(r, 110)}</span>
                   </div>
                 ))}
               </div>
@@ -675,6 +697,9 @@ export default function Home() {
                 : ''}
               · 各平台收录 {repoView.copyCount ?? 0} 条
             </div>
+            {(repoView.repo?.description_zh || repoView.repo?.description) && (
+              <div className="hint">{descOf(repoView.repo)}</div>
+            )}
             <div className="actions">
               <a className="btn ghost" href={repoView.repo?.url} target="_blank" rel="noreferrer">去 GitHub 看 ↗</a>
             </div>
@@ -716,7 +741,7 @@ export default function Home() {
                       if (!repoShowOff && it.offDomain) return false;
                       if (repoCluster && it.cluster !== repoCluster) return false;
                       if (!kw) return true;
-                      return `${it.skill_name} ${it.description || ''}`.toLowerCase().includes(kw);
+                      return `${it.skill_name} ${it.description_zh || ''} ${it.description || ''}`.toLowerCase().includes(kw);
                     });
                     return (
                       <section>
@@ -725,7 +750,7 @@ export default function Home() {
                           {list.slice(0, 200).map((it, i) => (
                             <div className="inv-row" key={`${it.skill_url || it.skill_name}-${i}`}>
                               <a href={it.skill_url || '#'} target="_blank" rel="noreferrer">{it.skill_name}</a>
-                              <span>{txt(String(it.description || '').replace(/^[\s:：\-—|]+/, '')).slice(0, 110)}</span>
+                              <span>{descOf(it, 110).replace(/^[\s:：\-—|]+/, '')}</span>
                               <span className="chip">{it.offDomain ? '非短剧' : it.clusterLabel}</span>
                             </div>
                           ))}

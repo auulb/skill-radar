@@ -1,37 +1,31 @@
 /**
  * 平台矩阵：所有已知的 Agent Skill 平台 + GitHub 发现源
- * 调研/实测时间：2026-12-13（curl 实测，status 字段区分「API 直连」与「仅跳转」）
+ * 调研/实测时间：2026-12-13（curl + node 实测，tier 字段区分「API 直连 / 易限流 / 仅跳转 / 待核实」）
+ *
+ * v0.06 排序原则：**按可用性排**。能稳定出数据的排前面，容易超时 / 配额耗尽 / 需要特殊凭据的
+ * 沉到后面，只能跳转的再往后，入口本身没核实过的垫底。数组顺序 = 卡片展示顺序，
+ * ATTRIBUTION_ORDER 是同一套判断在「搜索归属」里的投影。
  *
  * 字段说明
- *  - search: 人在浏览器里用的搜索地址，{q} 会被替换为关键词
+ *  - search: 人在浏览器里用的搜索地址，{q} 会被替换为关键词（null = 该站没有可用的搜索路径，退回 home）
  *  - api:    能真正在后端调用的连接器 id（null = 只能跳转）
+ *  - tier:   api（稳定直连）| flaky（能连但易超时/限流/被风控）| link（只能跳转）| verify（入口未核实）
  *  - group:  skills（技能平台）| github（GitHub 发现源）
  */
 
 export const PLATFORMS = [
+  /* ---------- 一、稳定 API 直连（搜索主力，排前面） ---------- */
   {
     id: 'claudeskills',
     name: 'claudeskills.info',
     home: 'https://claudeskills.info',
     search: 'https://claudeskills.info/skills?q={q}',
     api: 'claudeskills',
+    tier: 'api',
     scale: '~25 万',
     region: 'global',
     group: 'skills',
     note: '公开搜索 API，支持中文语义检索，返回 stars + 来源仓库',
-    status: 'api',
-  },
-  {
-    id: 'agentskill',
-    name: 'agentskill.sh',
-    home: 'https://agentskill.sh',
-    search: 'https://agentskill.sh/?q={q}',
-    api: 'agentskill',
-    scale: '~11 万',
-    region: 'global',
-    group: 'skills',
-    note: '带内容质量分/热榜分/安装量，命中率高',
-    status: 'api',
   },
   {
     id: 'skillmd',
@@ -39,23 +33,11 @@ export const PLATFORMS = [
     home: 'https://skillmd.com',
     search: 'https://skillmd.com/search?q={q}',
     api: 'skillmd',
+    tier: 'api',
     scale: '113 万+',
     region: 'global',
     group: 'skills',
     note: '逐条公开第三方安全扫描结论（verdict），带安装量',
-    status: 'api',
-  },
-  {
-    id: 'clawhub',
-    name: 'ClawHub',
-    home: 'https://clawhub.ai',
-    search: 'https://clawhub.ai/search?q={q}',
-    api: 'clawhub',
-    scale: 'OpenClaw 生态',
-    region: 'global',
-    group: 'skills',
-    note: 'OpenClaw 官方技能注册中心，带 trust / 下载量（clawhub.com 会 307 到 clawhub.ai）',
-    status: 'api',
   },
   {
     id: 'skillhub',
@@ -63,11 +45,23 @@ export const PLATFORMS = [
     home: 'https://skillhub.cn',
     search: 'https://skillhub.cn/search?q={q}',
     api: 'skillhub',
+    tier: 'api',
     scale: '国内',
     region: 'cn',
     group: 'skills',
     note: '中文检索、三线审核、TRACE 评测；api.skillhub.cn 公开搜索接口',
-    status: 'api',
+  },
+  {
+    id: 'clawhub',
+    name: 'ClawHub',
+    home: 'https://clawhub.ai',
+    search: 'https://clawhub.ai/search?q={q}',
+    api: 'clawhub',
+    tier: 'api',
+    scale: 'OpenClaw 生态',
+    region: 'global',
+    group: 'skills',
+    note: 'OpenClaw 官方技能注册中心，带 trust / 下载量（clawhub.com 会 307 到 clawhub.ai）',
   },
   {
     id: 'cocoloop',
@@ -75,11 +69,38 @@ export const PLATFORMS = [
     home: 'https://hub.cocoloop.cn',
     search: 'https://hub.cocoloop.cn/skills?keyword={q}',
     api: 'cocoloop',
+    tier: 'api',
     scale: '5000+ 国内',
     region: 'cn',
     group: 'skills',
     note: '当贝 / Molili 技能商店，CLS 安全评级 + 国内 CDN，OpenClaw 一键装',
-    status: 'api',
+  },
+
+  /* ---------- 二、能连但不稳（沉到中间偏后，失败时前端不展示成「死链」） ---------- */
+  {
+    id: 'agentskill',
+    name: 'agentskill.sh',
+    home: 'https://agentskill.sh',
+    search: 'https://agentskill.sh/?q={q}',
+    api: 'agentskill',
+    tier: 'flaky',
+    scale: '~11 万',
+    region: 'global',
+    group: 'skills',
+    note: '带内容质量分/热榜分/安装量；接口对 Node 的 fetch 会挂住，已改走原生 https 客户端',
+  },
+  {
+    id: 'skillselion',
+    name: 'Skillselion',
+    home: 'https://skillselion.com',
+    search: 'https://skillselion.com/skills?q={q}',
+    api: 'skillselion',
+    tier: 'flaky',
+    layer: 'L3',
+    scale: '8.3 万 listing',
+    region: 'global',
+    group: 'skills',
+    note: '唯一持续公布普查口径（CSV/API）的独立索引；带 installs / installsLastDay / riskLevel。只吃英文词，且部分云机房出口会被 403',
   },
   {
     id: 'skillsmp',
@@ -87,35 +108,25 @@ export const PLATFORMS = [
     home: 'https://skillsmp.com',
     search: 'https://skillsmp.com/?q={q}',
     api: 'skillsmp',
+    tier: 'flaky',
     scale: '400 万+',
     region: 'global',
     group: 'skills',
-    note: '全网抓取型索引，覆盖最广；无 Key 时每天 50 次配额',
-    status: 'api',
+    note: '全网抓取型索引，覆盖最广；无 Key 时每天 50 次配额，批量采集会大面积 429',
   },
-  {
-    id: 'skillssh',
-    name: 'skills.sh (Vercel)',
-    home: 'https://skills.sh',
-    search: 'https://skills.sh/search?q={q}',
-    api: 'skillssh',
-    scale: '9 万+',
-    region: 'global',
-    group: 'skills',
-    note: '事实标准，有真实安装量遥测；API 需 Vercel OIDC（部署在 Vercel 时才可用）',
-    status: 'api',
-  },
+
+  /* ---------- 三、只能跳转（站内有搜索，点卡片直接搜） ---------- */
   {
     id: 'lobehub',
     name: 'LobeHub Skills',
     home: 'https://lobehub.com/skills',
     search: 'https://lobehub.com/skills?q={q}',
     api: null,
+    tier: 'link',
     scale: '33 万+',
     region: 'global',
     group: 'skills',
     note: '中英双语，UI 友好；暂无公开搜索 API',
-    status: 'link',
   },
   {
     id: 'skillsdirectory',
@@ -123,11 +134,11 @@ export const PLATFORMS = [
     home: 'https://skillsdirectory.com',
     search: 'https://skillsdirectory.com/?q={q}',
     api: null,
+    tier: 'link',
     scale: '71 万+',
     region: 'global',
     group: 'skills',
     note: '120 条检测模式安全评级',
-    status: 'link',
   },
   {
     id: 'officialskills',
@@ -135,11 +146,11 @@ export const PLATFORMS = [
     home: 'https://officialskills.sh',
     search: 'https://officialskills.sh/?q={q}',
     api: null,
+    tier: 'link',
     scale: '660 厂商官方',
     region: 'global',
     group: 'skills',
     note: '只收厂商官方 skill，质量标杆',
-    status: 'link',
   },
   {
     id: 'agenticskills',
@@ -147,11 +158,11 @@ export const PLATFORMS = [
     home: 'https://agenticskills.io',
     search: 'https://agenticskills.io/?q={q}',
     api: null,
+    tier: 'link',
     scale: '193 编辑精选',
     region: 'global',
     group: 'skills',
     note: '编辑精选，质量优先',
-    status: 'link',
   },
   {
     id: 'clawhub-cn',
@@ -159,11 +170,11 @@ export const PLATFORMS = [
     home: 'https://clawhubcn.com',
     search: 'https://clawhubcn.com/search?q={q}',
     api: null,
+    tier: 'link',
     scale: '国内',
     region: 'cn',
     group: 'skills',
     note: 'ClawHub 国内镜像，npm/pnpm 切源',
-    status: 'link',
   },
   {
     id: 'zhipu-agentmore',
@@ -171,25 +182,118 @@ export const PLATFORMS = [
     home: 'https://agentmore.zhipuai.cn',
     search: 'https://agentmore.zhipuai.cn/search?q={q}',
     api: null,
+    tier: 'link',
     scale: '国内',
     region: 'cn',
     group: 'skills',
     note: '官方严选 + 聚合，零 Token 一键安装',
-    status: 'link',
+  },
+  {
+    id: 'claude-marketplaces',
+    name: 'Claude Marketplaces',
+    home: 'https://claudemarketplaces.com',
+    search: 'https://claudemarketplaces.com/search?q={q}',
+    api: null, tier: 'link', layer: 'L3',
+    scale: '2.3 万+', region: 'global', group: 'skills',
+    note: '按安装量与 star 排序，可筛官方 / 千次安装；顶部是赞助位。API 已关闭（返回 410 local-only）',
+  },
+  {
+    id: 'smithery',
+    name: 'Smithery',
+    home: 'https://smithery.ai',
+    search: 'https://smithery.ai/search?q={q}',
+    api: null, tier: 'link', layer: 'L3',
+    scale: '2.5 万+', region: 'global', group: 'skills',
+    note: 'MCP Server 为主、技能为辅；公开搜索 API 已不可用（实测 500），只能站内搜',
+  },
+  {
+    id: 'xia345',
+    name: 'xia345 导航 / 觅游',
+    home: 'https://xia345.com',
+    search: 'https://xia345.com/search?q={q}',
+    api: null, tier: 'link', layer: 'L3',
+    scale: '4 万+ Skill（觅游）', region: 'cn', group: 'skills',
+    note: '美团系资源导航；无搜索 API，适合当「入口地图」用',
+  },
+  {
+    id: 'skillssh',
+    name: 'skills.sh (Vercel)',
+    home: 'https://skills.sh',
+    search: 'https://skills.sh/search?q={q}',
+    api: null,
+    tier: 'link',
+    scale: '9 万+',
+    region: 'global',
+    group: 'skills',
+    note: '事实标准，有真实安装量遥测；API 强制 Vercel OIDC（401），本机与 CI 都拿不到，只留站内搜入口',
+  },
+  {
+    id: 'coze-skills',
+    name: '扣子技能商店',
+    home: 'https://www.coze.cn',
+    search: null,
+    api: null, tier: 'link', layer: 'L4',
+    scale: '国内', region: 'cn', group: 'skills',
+    note: '国内唯一支持技能交易的商店；只给首页入口，站内搜索路径未确认',
+  },
+  {
+    id: 'kimi-claw',
+    name: 'Kimi Claw 技能库',
+    home: 'https://kimi.com',
+    search: null,
+    api: null, tier: 'link', layer: 'L2',
+    scale: '国内', region: 'cn', group: 'skills',
+    note: '网页端一键部署 + 技能库；免费，入口路径待确认',
+  },
+  {
+    id: 'agensi',
+    name: 'Agensi',
+    home: 'https://www.agensi.io',
+    search: 'https://www.agensi.io/search?q={q}',
+    api: null, tier: 'link', layer: 'L4',
+    scale: '3.5 万+ 付费', region: 'global', group: 'skills',
+    note: '交易层：买断 $5–49 / 订阅 $19–49 每月，创作者分成 70%。卖的是运行时不是文件',
+  },
+  {
+    id: 'lingji',
+    name: '灵玑社区（通明湖）',
+    home: 'https://linkee.ac.cn/',
+    search: null,
+    api: null, tier: 'link', layer: 'L2',
+    scale: '1300+ 技能 / 30 家单位', region: 'cn', group: 'skills',
+    note: '通明湖中心灵玑 OS 的公共托管平台，技能全过凝思安全检测；无公开搜索 API，点卡片进社区自己翻',
+  },
+  {
+    id: 'red-skill',
+    name: '小红书 Red Skill',
+    home: 'https://www.xiaohongshu.com',
+    search: 'https://www.xiaohongshu.com/search_result?keyword={q}',
+    api: null, tier: 'link', layer: 'L2',
+    scale: '内测', region: 'cn', group: 'skills',
+    note: '把 Skill 当内容品类运营（赚流量与广告）；内测中无技能专区，点卡片直接搜小红书站内内容',
+  },
+  {
+    id: 'xianyu',
+    name: '闲鱼',
+    home: 'https://www.goofish.com',
+    search: 'https://www.goofish.com/search?q={q}',
+    api: null, tier: 'link', layer: 'L4',
+    scale: '现成交付 / 代做服务', region: 'cn', group: 'skills',
+    note: '没有技能市场，但有人在卖现成的 skill 包、提示词包和代做服务；点卡片直接搜闲鱼站内',
   },
 
-  /* ---------- GitHub 侧发现源 ---------- */
+  /* ---------- 四、GitHub 侧发现源 ---------- */
   {
     id: 'github-search',
     name: 'GitHub 搜索',
     home: 'https://github.com/search?q=skill&type=repositories',
     search: 'https://github.com/search?q={q}&type=repositories&s=stars&o=desc',
     api: 'github-search',
+    tier: 'api',
     scale: '全站',
     region: 'global',
     group: 'github',
     note: '按 star 排序的仓库检索，作为自动发现源',
-    status: 'api',
   },
   {
     id: 'github-trending',
@@ -197,11 +301,11 @@ export const PLATFORMS = [
     home: 'https://github.com/trending',
     search: 'https://github.com/trending?since=daily',
     api: 'github-trending',
+    tier: 'api',
     scale: '日/周/月',
     region: 'global',
     group: 'github',
     note: '官方趋势页，带「今日新增 star」，是发现新项目最快的信号',
-    status: 'api',
   },
   {
     id: 'githot',
@@ -209,138 +313,41 @@ export const PLATFORMS = [
     home: 'https://githot.dev',
     search: 'https://githot.dev/archive',
     api: 'githot',
+    tier: 'api',
     scale: '日/周/月归档',
     region: 'global',
     group: 'github',
     note: '趋势榜历史快照，用来回补「错过的那几天」',
-    status: 'api',
-  },
-
-  /* ---------- v3 新增：可靠 API 的源 ---------- */
-  {
-    id: 'skillselion',
-    name: 'Skillselion',
-    home: 'https://skillselion.com',
-    search: 'https://skillselion.com/skills?q={q}',
-    api: 'skillselion',
-    layer: 'L3',
-    scale: '8.3 万 listing',
-    region: 'global',
-    group: 'skills',
-    note: '唯一持续公布普查口径（CSV/API）的独立索引；带 installs / installsLastDay / repoPushedAt / riskLevel / qualityTier。搜索只吃英文词',
-    status: 'api',
-  },
-
-  /* ---------- v3 新增：只能跳转的入口（实测无公开搜索 API） ---------- */
-  {
-    id: 'claude-marketplaces',
-    name: 'Claude Marketplaces',
-    home: 'https://claudemarketplaces.com',
-    search: 'https://claudemarketplaces.com/search?q={q}',
-    api: null, layer: 'L3',
-    scale: '2.3 万+', region: 'global', group: 'skills',
-    note: '按安装量与 star 排序，可筛官方 / 千次安装；顶部是赞助位。API 已关闭（返回 410 local-only）',
-    status: 'link',
-  },
-  {
-    id: 'smithery',
-    name: 'Smithery',
-    home: 'https://smithery.ai',
-    search: 'https://smithery.ai/search?q={q}',
-    api: null, layer: 'L3',
-    scale: '2.5 万+', region: 'global', group: 'skills',
-    note: 'MCP Server 为主、技能为辅；公开搜索 API 已不可用（实测 500），只能站内搜',
-    status: 'link',
-  },
-  {
-    id: 'xia345',
-    name: 'xia345 导航 / 觅游',
-    home: 'https://xia345.com',
-    search: 'https://xia345.com/search?q={q}',
-    api: null, layer: 'L3',
-    scale: '4 万+ Skill（觅游）', region: 'cn', group: 'skills',
-    note: '美团系资源导航；无搜索 API，适合当「入口地图」用',
-    status: 'link',
-  },
-  {
-    id: 'coze-skills',
-    name: '扣子技能商店',
-    home: 'https://www.coze.cn',
-    search: null,
-    api: null, layer: 'L4',
-    scale: '国内', region: 'cn', group: 'skills',
-    note: '国内唯一支持技能交易的商店；只给首页入口，站内搜索路径未确认',
-    status: 'link',
-  },
-  {
-    id: 'kimi-claw',
-    name: 'Kimi Claw 技能库',
-    home: 'https://kimi.com',
-    search: null,
-    api: null, layer: 'L2',
-    scale: '国内', region: 'cn', group: 'skills',
-    note: '网页端一键部署 + 技能库；免费，入口路径待确认',
-    status: 'link',
-  },
-  {
-    id: 'agensi',
-    name: 'Agensi',
-    home: 'https://www.agensi.io',
-    search: 'https://www.agensi.io/search?q={q}',
-    api: null, layer: 'L4',
-    scale: '3.5 万+ 付费', region: 'global', group: 'skills',
-    note: '交易层：买断 $5–49 / 订阅 $19–49 每月，创作者分成 70%。卖的是运行时不是文件',
-    status: 'link',
-  },
-  {
-    id: 'lingji',
-    name: '灵玑社区（通明湖）',
-    home: null,
-    search: null,
-    api: null, layer: 'L2',
-    scale: '1300+ / 30 家单位', region: 'cn', group: 'skills',
-    note: '智能体操作系统生态的公共托管平台，上架技能过凝思安全检测；域名待核实（探测无响应）',
-    status: 'verify',
-  },
-  {
-    id: 'red-skill',
-    name: '小红书 Red Skill',
-    home: 'https://www.xiaohongshu.com',
-    search: null,
-    api: null, layer: 'L2',
-    scale: '内测', region: 'cn', group: 'skills',
-    note: '把 Skill 当内容品类运营（赚流量与广告）；内测中，无公开技能入口',
-    status: 'verify',
   },
 ];
 
 export const platformById = (id) => PLATFORMS.find((p) => p.id === id) || null;
 
-/** 把 {q} 模板替换为关键词 */
+/** 把 {q} 模板替换为关键词；没有 search 就退回 home（保证每张卡片都能点） */
 export function searchUrlOf(platform, q = '') {
-  if (!platform?.search) return platform?.home || '#';
-  return platform.search.replace('{q}', encodeURIComponent(q.trim()));
+  if (platform?.search) return platform.search.replace('{q}', encodeURIComponent(q.trim()));
+  return platform?.home || '#';
 }
 
 export const API_PLATFORMS = PLATFORMS.filter((p) => p.group === 'skills' && p.api);
 export const LINK_PLATFORMS = PLATFORMS.filter((p) => p.group === 'skills' && !p.api);
 /** 入口未核实：卡片要灰掉，不给用户点（别用假链接骗点击） */
-export const VERIFY_PLATFORMS = PLATFORMS.filter((p) => p.status === 'verify');
+export const VERIFY_PLATFORMS = PLATFORMS.filter((p) => p.tier === 'verify');
 
 /**
  * 归属序：同一个 skill 被多个平台收录时，谁赢得「出现在哪个 section」。
- * 注意这只是「归属」——卡片字段仍然跨源择优（中文优先），见 v3 决策 6。
+ * v0.06 起按可用性重排：稳定的中文源在前，易超时 / 配额用尽的沉到最后。
+ * 注意这只是「归属」——卡片字段仍然跨源择优（中文优先）。
  */
 export const ATTRIBUTION_ORDER = [
-  'skillsmp',
-  'skillssh',
+  'claudeskills',
   'skillmd',
   'skillhub',
-  'cocoloop',
-  'claudeskills',
-  'agentskill',
   'clawhub',
-  'skillselion', // v3 新增，排在最后：它是索引不是社区
+  'cocoloop',
+  'agentskill',   // 慢，冷启动可能十几秒
+  'skillselion',  // 只吃英文词，部分机房 403
+  'skillsmp',     // 配额用尽时整段空手而归
 ];
 
 /** 归属序里越靠前越优先；不在表里的排最后 */

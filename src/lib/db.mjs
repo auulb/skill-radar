@@ -94,6 +94,7 @@ export async function initDb() {
       skill_name    TEXT NOT NULL,
       skill_url     TEXT,
       description   TEXT,
+      description_zh TEXT,
       stars         INTEGER DEFAULT 0,
       raw_line      TEXT,
       first_seen_at TEXT NOT NULL,
@@ -130,6 +131,7 @@ export async function initDb() {
       repo         TEXT NOT NULL,
       stars        INTEGER NOT NULL DEFAULT 0,
       description  TEXT,
+      description_zh TEXT,
       language     TEXT,
       group_name   TEXT NOT NULL DEFAULT 'discovered',
       sources      TEXT,
@@ -213,6 +215,10 @@ const ADD_COLUMNS = {
   ],
   github_repos: [
     ['role', 'TEXT'],               // official|framework|awesome|tracker|single|material
+    ['description_zh', 'TEXT'],     // 展示用中文说明（v0.06，入库翻译，原文仍留在 description）
+  ],
+  repo_skills: [
+    ['description_zh', 'TEXT'],     // 同上：README 清单条目的中文说明
   ],
 };
 
@@ -315,13 +321,16 @@ export async function markRepoChecked(owner, repo, readmeHash) {
 export async function upsertRepoSkill(item) {
   const { owner, repo, skill_name, skill_url, description, stars, raw_line } = item;
   const existing = await db.execute({
-    sql: 'SELECT id FROM repo_skills WHERE owner=? AND repo=? AND skill_name=?',
+    sql: 'SELECT id, description, description_zh FROM repo_skills WHERE owner=? AND repo=? AND skill_name=?',
     args: [owner, repo, skill_name],
   });
   if (existing.rows.length > 0) {
+    const row = existing.rows[0];
+    /* 说明变了就作废译文，等 npm run translate 补翻 */
+    const sameDesc = (description || '') === (row.description || '');
     await db.execute({
-      sql: 'UPDATE repo_skills SET last_seen_at=?, description=?, stars=? WHERE id=?',
-      args: [now(), description ?? null, stars ?? 0, existing.rows[0].id],
+      sql: 'UPDATE repo_skills SET last_seen_at=?, description=?, description_zh=?, stars=? WHERE id=?',
+      args: [now(), description ?? null, sameDesc ? (row.description_zh ?? null) : null, stars ?? 0, row.id],
     });
     return 'unchanged';
   }
@@ -359,7 +368,7 @@ const SOURCE_PRIORITY = ['watch', 'trending', 'githot', 'search', 'readme'];
 export async function upsertGithubRepo(item) {
   const { full_name, owner, repo, stars = 0, description = null, language = null, group_name = 'discovered', source = null } = item;
   if (!full_name || !owner || !repo) return 'skipped';
-  const cur = await db.execute({ sql: 'SELECT sources, stars, group_name FROM github_repos WHERE full_name=?', args: [full_name] });
+  const cur = await db.execute({ sql: 'SELECT sources, stars, group_name, description, description_zh FROM github_repos WHERE full_name=?', args: [full_name] });
   const role = classifyRole({ full_name, description });
   if (!cur.rows.length) {
     const sources = JSON.stringify(source ? [source] : []);
@@ -377,10 +386,13 @@ export async function upsertGithubRepo(item) {
   list = SOURCE_PRIORITY.filter((s) => list.includes(s)).concat(list.filter((s) => !SOURCE_PRIORITY.includes(s)));
   // 优先保留人工清单的 group（watch 命中的 official/awesome/zh/vertical 不被 discovered 覆盖）
   const group = row.group_name && row.group_name !== 'discovered' ? row.group_name : group_name;
+  /* 说明变了就把中文译文清空，交给 npm run translate 重新翻（译文跟着原文走，不跟仓库走） */
+  const sameDesc = (description || '') === (row.description || '');
+  const keepZh = sameDesc ? (row.description_zh ?? null) : null;
   await db.execute({
     sql: `UPDATE github_repos SET stars=CASE WHEN ?>0 THEN ? ELSE stars END, description=COALESCE(?,description),
-          language=COALESCE(?,language), group_name=?, sources=?, role=?, last_seen_at=? WHERE full_name=?`,
-    args: [stars, stars, description, language, group, JSON.stringify(list), role, now(), full_name],
+          description_zh=?, language=COALESCE(?,language), group_name=?, sources=?, role=?, last_seen_at=? WHERE full_name=?`,
+    args: [stars, stars, description, keepZh, language, group, JSON.stringify(list), role, now(), full_name],
   });
   return 'updated';
 }

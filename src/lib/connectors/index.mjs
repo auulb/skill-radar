@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import https from 'node:https';
+import zlib from 'node:zlib';
 import { config } from '../config.mjs';
 import { SEARCH_QUERIES } from '../sources.mjs';
 import { PLATFORMS } from '../platforms.mjs';
@@ -38,6 +40,67 @@ async function fetchJson(url, { headers = {}, timeoutSec = config.aggregate.time
     }
   }
 }
+
+/* ---------- 原生 https 客户端（v0.06） ----------
+ * agentskill.sh 会挂住 Node 的全局 fetch（undici）：TCP/TLS 都连上了，但响应永远读不完，
+ * 最后只能靠 AbortController 掐断 —— 表现就是「超时未返回」。curl / node:https 同地址 800ms 就有数据。
+ * 所以对这类站点走原生 https，并复用 keep-alive，避免每次搜索都重新握一次 TLS。 */
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 8 });
+
+function fetchJsonHttps(url, { headers = {}, timeoutSec = 15 } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = https.request({
+      hostname: u.hostname,
+      port: u.port || 443,
+      path: `${u.pathname}${u.search}`,
+      method: 'GET',
+      agent: httpsAgent,
+      headers: {
+        'User-Agent': UA,
+        Accept: 'application/json',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        ...headers,
+      },
+    }, (res) => {
+      if (res.statusCode >= 400) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode}`));
+        return;
+      }
+      const enc = String(res.headers['content-encoding'] || '').toLowerCase();
+      let stream = res;
+      if (enc === 'gzip') stream = res.pipe(zlib.createGunzip());
+      else if (enc === 'deflate') stream = res.pipe(zlib.createInflate());
+      else if (enc === 'br') stream = res.pipe(zlib.createBrotliDecompress());
+      const chunks = [];
+      stream.on('data', (c) => chunks.push(c));
+      stream.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch { reject(new Error('响应不是合法 JSON')); }
+      });
+      stream.on('error', reject);
+    });
+    req.setTimeout(timeoutSec * 1000, () => req.destroy(new Error(`超时 ${timeoutSec}s`)));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/* 冷启动预热：进程刚起来时第一次 DNS + TLS 要好几秒，慢源会因此整段被判「超时未返回」。
+   模块加载时先各打一次 limit=1 的空查询，把 keep-alive 连接池和 DNS 缓存都焐热；
+   失败完全不影响主流程。构建阶段跳过，免得 next build 时白打两次请求。 */
+let warmedUp = false;
+export function warmupConnectors() {
+  if (warmedUp || process.env.NEXT_PHASE === 'phase-production-build') return;
+  warmedUp = true;
+  for (const u of [
+    'https://agentskill.sh/api/skills?q=storyboard&limit=1&page=1',
+    'https://skillselion.com/api/v1/listings?q=storyboard&limit=1',
+  ]) fetchJsonHttps(u, { timeoutSec: 9 }).catch(() => { /* 预热失败无所谓 */ });
+}
+
 
 /** 标准化结果 → catalog_item 形状（extra 只给前端即时展示，不落库） */
 function normalize({ platform, platform_id, name, description, category, stars, source_repo, source_url, raw, query, extra }) {
@@ -84,10 +147,10 @@ export async function searchClaudeSkills(query, limit) {
   }));
 }
 
-/** agentskill.sh：带质量分 / 热榜分 / 安装量 */
+/** agentskill.sh：带质量分 / 热榜分 / 安装量。注意：必须走原生 https，全局 fetch 会挂死（见 fetchJsonHttps 注释） */
 export async function searchAgentskill(query, limit) {
   const url = `https://agentskill.sh/api/skills?q=${encodeURIComponent(query)}&limit=${limit}&page=1`;
-  const data = await fetchJson(url);
+  const data = await fetchJsonHttps(url, { timeoutSec: 12 });
   return (data.data || []).map((r) => normalize({
     platform: 'agentskill',
     platform_id: r.slug || r._id,
@@ -153,28 +216,8 @@ export async function searchSkillmd(query, limit) {
   }));
 }
 
-/** skills.sh（Vercel）：必须带 Vercel OIDC，只有部署在 Vercel 上才有 */
-export async function searchSkillsSh(query, limit) {
-  const token = process.env.VERCEL_OIDC_TOKEN || '';
-  if (!token) throw new Error('需 Vercel OIDC（本地不可用）');
-  const url = `https://skills.sh/api/v1/skills/search?q=${encodeURIComponent(query)}&limit=${limit}`;
-  const data = await fetchJson(url, { headers: { Authorization: `Bearer ${token}` }, retries: 0 });
-  if (data?.error) throw new Error(data.message || data.error);
-  const items = data?.skills || data?.data?.skills || data?.results || [];
-  return items.map((r) => normalize({
-    platform: 'skillssh',
-    platform_id: r.id || r.slug || r.name,
-    name: r.name || r.slug,
-    description: r.description,
-    category: r.category || null,
-    stars: r.stars ?? r.githubStars,
-    source_repo: r.repo || extractRepo(r.url || r.repositoryUrl),
-    source_url: r.url || r.repositoryUrl,
-    raw: r,
-    query,
-    extra: { installs: r.installs ?? r.installCount ?? null },
-  }));
-}
+/** skills.sh（Vercel）：API 强制 Vercel OIDC（401），本机 / CI / 未开 OIDC 的部署一律拿不到。
+ *  v0.06 起不再当数据源（CONNECTORS 里已移除），只保留站内搜入口卡片，见 platforms.mjs。 */
 
 /** ClawHub：OpenClaw 生态的技能注册中心（clawhub.com 会 307 到 clawhub.ai） */
 export async function searchClawhub(query, limit) {
@@ -261,7 +304,15 @@ export async function searchCocoloop(query, limit) {
  */
 export async function searchSkillselion(query, limit) {
   const url = `https://skillselion.com/api/v1/listings?q=${encodeURIComponent(query)}&limit=${limit}`;
-  const data = await fetchJson(url);
+  let data;
+  try {
+    data = await fetchJson(url, { retries: 0 });
+  } catch (e) {
+    // 部分云机房出口会被站点的风控挡成 403（不同 TLS 指纹结果不同，实测本机并发 10 个请求全 200）。
+    // 这种失败换原生 https 再试一次，仍失败才如实报错 —— 前端会把「整段回空」折叠成一行不可用提示。
+    if (!/403|429|aborted|terminated|fetch failed|超时|时间/i.test(String(e.message))) throw e;
+    data = await fetchJsonHttps(url, { timeoutSec: 10 });
+  }
   return (data.items || []).map((r) => {
     const m = /^skill:([^#]+)#(.+)$/.exec(r.id || '');
     const repo = r.repo || m?.[1] || null;
@@ -293,18 +344,23 @@ export async function searchSkillselion(query, limit) {
 
 /* ================= 注册表 ================= */
 
+/**
+ * v0.06：按可用性排序（与 ATTRIBUTION_ORDER 一致）。
+ * skillssh 已摘掉 —— 它的 API 强制 Vercel OIDC，从来没有真正通过数据，只留跳转卡片。
+ * 没有「needs 凭据才启用」的连接器了：拿不到凭据的源不该以「未启用」的残骸出现在结果里。
+ */
 export const CONNECTORS = [
   { id: 'claudeskills', fn: searchClaudeSkills },
-  { id: 'agentskill', fn: searchAgentskill },
   { id: 'skillmd', fn: searchSkillmd },
-  { id: 'clawhub', fn: searchClawhub },
   { id: 'skillhub', fn: searchSkillhub },
+  { id: 'clawhub', fn: searchClawhub },
   { id: 'cocoloop', fn: searchCocoloop },
-  { id: 'skillsmp', fn: searchSkillsMp },
+  { id: 'agentskill', fn: searchAgentskill },
   { id: 'skillselion', fn: searchSkillselion },
-  // 需要运行时注入的凭据，没有就跳过（不当作失败）
-  { id: 'skillssh', fn: searchSkillsSh, needs: 'VERCEL_OIDC_TOKEN' },
+  { id: 'skillsmp', fn: searchSkillsMp },
 ];
+
+warmupConnectors();
 
 const connectorName = (id) => PLATFORMS.find((p) => p.api === id)?.name || id;
 

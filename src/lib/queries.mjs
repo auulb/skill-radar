@@ -52,7 +52,7 @@ export async function searchAll(filters = {}) {
     repoArgs.push(like, like, like);
   }
   const repoRes = await db.execute({
-    sql: `SELECT id,owner,repo,skill_name,skill_url,description,stars,first_seen_at,last_seen_at
+    sql: `SELECT id,owner,repo,skill_name,skill_url,description,description_zh,stars,first_seen_at,last_seen_at
           FROM repo_skills WHERE ${repoWhere.join(' AND ')} ORDER BY first_seen_at DESC LIMIT ?`,
     args: [...repoArgs, Math.min(Number(limit), 500)],
   });
@@ -107,7 +107,7 @@ export async function getGithubBoard({ board = 'stars', role = '', limit = 80 } 
   else { where.push("COALESCE(role,'single') != 'other'"); }
 
   const res = await db.execute({
-    sql: `SELECT full_name, owner, repo, stars, description, language, role, group_name, sources,
+    sql: `SELECT full_name, owner, repo, stars, description, description_zh, language, role, group_name, sources,
                  last_seen_at,
                  (SELECT COUNT(*) FROM catalog_items c WHERE c.source_repo = github_repos.full_name) AS skill_copies,
                  (SELECT COUNT(*) FROM repo_skills rs WHERE rs.owner || '/' || rs.repo = github_repos.full_name) AS inventory
@@ -144,14 +144,14 @@ export async function getGithubBoard({ board = 'stars', role = '', limit = 80 } 
 export async function getRepoDetail(fullName, { limit = 400 } = {}) {
   if (!fullName || !/^[\w.-]+\/[\w.-]+$/.test(fullName)) return null;
   const repoRes = await db.execute({
-    sql: `SELECT full_name, owner, repo, stars, description, language, role, group_name, sources,
+    sql: `SELECT full_name, owner, repo, stars, description, description_zh, language, role, group_name, sources,
                  first_seen_at, last_seen_at FROM github_repos WHERE full_name = ?`,
     args: [fullName],
   });
   const repo = repoRes.rows[0] || null;
 
   const invRes = await db.execute({
-    sql: `SELECT skill_name, skill_url, description, stars FROM repo_skills
+    sql: `SELECT skill_name, skill_url, description, description_zh, stars FROM repo_skills
           WHERE owner || '/' || repo = ? ORDER BY stars DESC, id ASC LIMIT ?`,
     args: [fullName, Math.min(Number(limit) || 400, 800)],
   });

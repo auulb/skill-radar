@@ -17,8 +17,13 @@ import { decorate, claim, mergeBest } from './merge.mjs';
 import { getTranslations, saveTranslations } from './db.mjs';
 
 export const QUERY_FANOUT = 2;          // 每次搜索最多跑几条检索式
-export const PER_PLATFORM_DEADLINE = 1800; // 轮到某平台时最多等多久
-export const LATE_GRACE = 1200;         // 迟到补位：慢平台额外等待上限
+export const PER_PLATFORM_DEADLINE = 2400; // 轮到某平台时最多等多久
+export const LATE_GRACE = 2500;         // 迟到补位：慢平台额外等待上限（尾部再给一次机会，别让慢源直接消失）
+/* 已知会慢 / 会限流的源（agentskill 冷启动、Skillselion 风控、SkillsMP 配额）排在最后，
+   给它们更长的耐心：反正它们本来就不在前几屏，多等两秒好过整段消失 */
+export const FLAKY_DEADLINE = 6500;
+const FLAKY = new Set(['agentskill', 'skillselion', 'skillsmp']);
+const deadlineOf = (id) => (FLAKY.has(id) ? FLAKY_DEADLINE : PER_PLATFORM_DEADLINE);
 const TRANSLATE_CAP = 24;               // 一次最多翻多少条
 
 const nameOf = (id) => PLATFORMS.find((p) => p.api === id)?.name || id;
@@ -101,9 +106,9 @@ export async function* runSearch({ q, limit = 8, allowLlm = true, picked = [] })
   for (const s of skipped) yield s;
 
   for (const c of order) {
-    const r = await withDeadline(pending.get(c.id), PER_PLATFORM_DEADLINE);
+    const r = await withDeadline(pending.get(c.id), deadlineOf(c.id));
     if (!r) {
-      yield { type: 'platform', id: c.id, name: nameOf(c.id), ok: false, timeout: true, count: 0, items: [] };
+      yield { type: 'platform', id: c.id, name: nameOf(c.id), ok: false, timeout: true, unavailable: true, count: 0, items: [] };
       continue;
     }
     settled.add(c.id);
@@ -120,6 +125,8 @@ export async function* runSearch({ q, limit = 8, allowLlm = true, picked = [] })
       name: nameOf(c.id),
       ok: !r.error || items.length > 0,
       error: r.error || null,
+      /* 整段回空（配额 429 / 被风控 403 / 其它硬失败）：前端折叠成一行提示，不占一张大卡片 */
+      unavailable: !items.length && !!r.error,
       ms: r.ms,
       count: decorated.length,
       kept: items.length,
