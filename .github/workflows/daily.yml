@@ -61,6 +61,14 @@ jobs:
       - name: 规则回填（uid / 簇 / 语言 / 角色，0 token）
         run: npm run backfill
 
+      - name: 说明中文化（英文 → 中文短句，落 description_zh）
+        run: npm run translate
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        continue-on-error: true
+
       - name: 压缩数据库（减少 git 历史膨胀）
         run: npm run vacuum
 
