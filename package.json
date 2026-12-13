@@ -1,0 +1,24 @@
+{
+  "name": "skill-radar",
+  "version": "0.01",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "db:init": "node scripts/init-db.mjs",
+    "aggregate": "node scripts/aggregate.mjs",
+    "aggregate:search": "node scripts/aggregate.mjs --mode=aggregate",
+    "aggregate:watch": "node scripts/aggregate.mjs --mode=watch",
+    "analyze": "node scripts/analyze.mjs",
+    "pipeline": "npm run aggregate && npm run analyze"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.15.9",
+    "dotenv": "^16.6.1",
+    "next": "^15.4.6",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  }
+}

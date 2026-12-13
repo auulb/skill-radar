@@ -1,0 +1,68 @@
+import { config } from './config.mjs';
+
+const SYSTEM_PROMPT = `你是一个短剧创作工具生态的分析师。阅读给定的 SKILL.md 内容，输出严格的 JSON（不要 markdown 代码块，不要多余文字），字段如下：
+{
+  "one_liner": "30字以内中文，一句话说清这个 skill 干什么",
+  "capabilities": ["能力标签数组，如 剧本大纲/分镜生成/TikTok文案/角色设定/视频prompt"],
+  "tools_used": ["涉及的工具或平台，如 即梦/Seedance/OpenAI/ChatGPT/无"],
+  "content_type": "内容类型，枚举：剧本/分镜/视频prompt/角色设定/文案/其他",
+  "skill_quality": 1
+}
+skill_quality 为 1-5 整数，评估内容完整度与可执行性：1=空壳/占位，3=有基本结构，5=完整可直接使用。
+只输出 JSON。`;
+
+function parseJson(text) {
+  let t = text.trim();
+  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) t = fence[1].trim();
+  const start = t.indexOf('{');
+  const end = t.lastIndexOf('}');
+  if (start >= 0 && end > start) t = t.slice(start, end + 1);
+  return JSON.parse(t);
+}
+
+/** 调用 OpenAI 兼容 chat completions 接口分析单个 SKILL.md */
+export async function analyzeSkill({ name, content }) {
+  if (!config.llm.apiKey) throw new Error('未配置 LLM_API_KEY');
+  const truncated = content.slice(0, 12000);
+  const res = await fetch(`${config.llm.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.llm.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: config.llm.model,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: `Skill 名称/路径: ${name}\n\n--- SKILL.md ---\n${truncated}` },
+      ],
+      temperature: 0.2,
+      max_tokens: 800,
+      response_format: { type: 'json_object' },
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`LLM ${res.status}: ${body.slice(0, 200)}`);
+  }
+  const data = await res.json();
+  const parsed = parseJson(data.choices?.[0]?.message?.content || '{}');
+  const usage = data.usage || {};
+  return {
+    summary: {
+      one_liner: String(parsed.one_liner || '').slice(0, 120),
+      capabilities: JSON.stringify(Array.isArray(parsed.capabilities) ? parsed.capabilities : []),
+      tools_used: JSON.stringify(Array.isArray(parsed.tools_used) ? parsed.tools_used : []),
+      content_type: String(parsed.content_type || '其他').slice(0, 40),
+      skill_quality: Math.max(1, Math.min(5, Number(parsed.skill_quality) || 1)),
+    },
+    tokensIn: usage.prompt_tokens || 0,
+    tokensOut: usage.completion_tokens || 0,
+  };
+}
+
+/** DeepSeek 定价（¥/百万 token，输入/输出不同），用于监控面板估算花费 */
+export function estimateCost(tokensIn, tokensOut) {
+  return (tokensIn * 1 / 1_000_000) + (tokensOut * 2 / 1_000_000);
+}

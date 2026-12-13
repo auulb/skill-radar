@@ -1,0 +1,15 @@
+node_modules/
+.next/
+.next-radar/
+.env
+.env.local
+data/*.db
+data/*.db-*
+# 打包一份只读种子库，供 Vercel 冷启动使用
+!data/skills.db
+data/skills.db-wal
+data/skills.db-shm
+local-skills/
+*.log
+.DS_Store
+.vercel
