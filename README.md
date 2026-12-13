@@ -20,6 +20,10 @@ v0.06 只翻了 `github_repos` / `repo_skills`，**`catalog_items` 这张表从�
 5. **译文不再被丢弃（stale-but-usable）**：v0.06 是「描述变了就置空等补翻」，代价是上游改一个小写字母，中文立刻消失、页面退回英文最长 7 天，同一段文案还被反复重翻。改成**保留旧译文**，宁可滞后一次改版也不让页面闪英文。要纠错就定点 `UPDATE ... SET description_zh=NULL WHERE ...`。
 6. **CI 从「假绿」改成会说话**：这个仓库此前**一个 secret 都没配**，`LLM_API_KEY` 缺失 → `translate` 步骤每次都抛错 → `continue-on-error: true` 吞掉 → Actions 天天绿勾但英文照旧。现在补了 4 条 secret，并新增 `scripts/audit-zh.mjs`：零 token（纯 SQL + 本地正则）、`if: always()`、结果写进 Step Summary、残留>0 打 `::warning::`，`npm run audit:zh` 也能本地跑。
 7. **范围外的明确决定**：`skills` 表 1131 条纯英文**这次不翻**——`grep "FROM skills"` 全仓只在弃用的 `scan.mjs` 里出现过，两条搜索路径（`/api/search/stream` 打实时 API、`/api/skills` 查 catalog+repo_skills）都不读它，翻了没有任何用户可见收益，留到 v3 统一表真正启用时一起做。
+8. **首轮跑完发现并修掉的隐性错位**：模型在一批里少返回一条时，裸数组协议会让后面的译文**整体前移一格**，把 A 的中文写进 B 的记录。实测抓到「产品动效视频」被写成「Vocaloid 手绘风歌词 MV」。两步处理：
+   - **结构上根治**：输出协议从 `{"zh":["...","..."]}` 改成 `{"zh":{"0":"...","1":"..."}}`，**下标作 key**，缺谁就是缺谁，物理上不可能错位；解析失败一律留空等下轮重翻，绝不写入疑似错位的数据。
+   - **清理存量**：新增 `scripts/repair-zh.mjs`（`npm run repair:zh`），两道闸定位——① 原文有 ≥2 个英文专有词但译文一个都没出现；② 安全协议重翻后与旧译文汉字 2-gram Jaccard < 0.34。双闸同时命中才覆盖，并同步纠正 `translations` 缓存。2154 个候选里确认并修复 **305 条**，¥0.163。
+   - 修复后 `npm run audit:zh` 三表覆盖 100%、`RESIDUAL=0`。
 
 ## v0.06 做了什么（可用性排序 + 说明中文化）
 

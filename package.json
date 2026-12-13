@@ -13,6 +13,7 @@
     "aggregate:watch": "node scripts/aggregate.mjs --mode=watch",
     "analyze": "node scripts/analyze.mjs",
     "audit:zh": "node scripts/audit-zh.mjs",
+    "repair:zh": "node scripts/repair-zh.mjs",
     "backfill": "node scripts/backfill.mjs",
     "vacuum": "node scripts/vacuum.mjs",
     "pipeline": "npm run aggregate && npm run analyze && npm run translate",

@@ -77,10 +77,13 @@ const PLAN_PROMPT = `你是短剧/短视频创作领域的检索式生成器。�
 
 // v0.07：独立用一次一句话摘要。v0.06 的「输入是数组、输出是裸数组」有两个问题：
 //   ① 模型加一句「以下是结果：」，整批 32 条解析失败 → 整批重试 → 输入 token 白烧两遍
-//   ② 上游描述其实是「Use when the user asks to…」这种触发条件长文，直译出来全是套话
+//   ② 致命：模型少返回一条，后面的译文整体前移一格，张冠李戴地写进别人的记录
+//      （实测 catalog 首轮就出现 3 条「产品动效视频」被写成「Vocaloid 歌词 MV」）。
+// 所以输出必须是**下标作 key 的对象**：缺谁就是缺谁，结构上不可能错位。
 const TRANSLATE_PROMPT = `把每条英文 skill 描述压成一句中文（不超过 40 个汉字），保留工具/产品原名（如 Seedance、Claude、MCP）。
 忽略 "Use when the user asks to…" / "This skill should be used when…" 这类触发条件套话，直接说这个 skill 能做什么。
-输入是 JSON 字符串数组，输出 JSON 对象：{"zh":["...","..."]}，zh 与输入等长、顺序一致。只输出该 JSON，不要解释。`;
+输入是 JSON 字符串数组，输出 JSON 对象，下标即输入位置，逐条对应：{"zh":{"0":"...","1":"..."}}
+缺哪条就略过哪个键，**绝不允许改动键的顺序或把译文挪到别的下标**。只输出该 JSON，不要解释。`;
 
 /** 通用 chat 调用（尽量少的 token；json=true 时强制 JSON 输出） */
 async function chatJson({ system, user, maxTokens, temperature = 0, json = false }) {
@@ -126,6 +129,7 @@ export async function planQueries(input) {
  * 批量英译中
  * 送翻前先取首句 + 上限 220 字符（见 translate-rule.mjs 的 firstSentence）：
  * 输出恒定只有 40 汉字，喂全文只换来更贵的输入。
+ * 返回的 list 严格按输入下标对齐；模型漏掉的条目返回空串，绝不把别人的译文顺移过来。
  * @param {string[]} texts 英文描述
  * @returns {{list:string[], tokensIn:number, tokensOut:number}}
  */
@@ -138,19 +142,21 @@ export async function translateBatch(texts) {
     maxTokens: 80 * arr.length + 60,
     json: true,
   });
-  let out = [];
+  const list = arr.map(() => '');
   try {
     const parsed = JSON.parse(text);
-    if (Array.isArray(parsed)) out = parsed;
-    else if (Array.isArray(parsed?.zh)) out = parsed.zh;
+    const zh = parsed?.zh ?? parsed;
+    if (Array.isArray(zh)) {
+      /* 兜底：模型返回了数组。按值填不按位置填——位置语义不明，宁可留空。 */
+      if (zh.length === arr.length) zh.forEach((v, i) => { list[i] = typeof v === 'string' ? v : ''; });
+    } else if (zh && typeof zh === 'object') {
+      for (const [k, v] of Object.entries(zh)) {
+        const i = Number(k);
+        if (Number.isInteger(i) && i >= 0 && i < list.length && typeof v === 'string') list[i] = v;
+      }
+    }
   } catch {
-    /* 兜底：模型若仍返回裸数组或被 ``` 包裹，退化成切片解析 */
-    try {
-      const start = text.indexOf('[');
-      const end = text.lastIndexOf(']');
-      out = JSON.parse(text.slice(start, end + 1));
-    } catch { out = []; }
+    /* 整段解析失败就全留空，让这些行下次运行重翻，绝不写入疑似错位的数据 */
   }
-  const list = arr.map((_, i) => (typeof out[i] === 'string' ? out[i].slice(0, 80) : ''));
-  return { list, tokensIn, tokensOut };
+  return { list: list.map((v) => v.slice(0, 80)), tokensIn, tokensOut };
 }
