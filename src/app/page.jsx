@@ -41,11 +41,54 @@ const ROLE_LABEL = { official: '官方', framework: '框架/体系', awesome: '�
 
 const fmtStars = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
 const fmtNum = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0));
+const fmtLedger = (n) => (n === null || n === undefined ? '—' : Number(n).toLocaleString('en-US'));
 const withQ = (tpl, q) => (tpl || '#').replace('{q}', encodeURIComponent((q || '').trim()));
+
+/** 上游描述里带着 &amp; 之类的实体，展示前还原一次（纯展示处理，不改库） */
+const ENT = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#x27;': "'", '&nbsp;': ' ' };
+const txt = (s) => String(s ?? '').replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/g, (m) => ENT[m] ?? m);
 
 /** 输入是「关键词」还是「一句想法」——决定 placeholder，也提示用户零 LLM 也能用 */
 const IDEA_RE = /我想|我想做|帮我|能不能|有没有|怎么|如何|想要|希望|求个|需要一|给我|适合|推荐|做一个|搞个|做个/i;
 const looksIdea = (s = '') => IDEA_RE.test(s) || (s.match(/[\u4e00-\u9fa5]/g) || []).length > 12;
+
+const THEME_KEY = 'skill-radar-theme';
+
+/** 顶栏右侧的主题开关：亮色显示月亮，暗色显示太阳（图标由 CSS 按 data-theme 切换） */
+function ThemeToggle() {
+  const [theme, setTheme] = useState(null);
+
+  useEffect(() => {
+    setTheme(document.documentElement.getAttribute('data-theme') || 'light');
+    document.documentElement.classList.add('theme-ready');
+  }, []);
+
+  const toggle = () => {
+    const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem(THEME_KEY, next); } catch { /* 隐私模式忽略 */ }
+    setTheme(next);
+  };
+
+  const isDark = theme === 'dark';
+  return (
+    <button type="button" className="icon-btn" onClick={toggle}
+      aria-label={isDark ? '切换到亮色模式' : '切换到暗色模式'} aria-pressed={!!isDark}
+      title={isDark ? '当前暗色 · 点击切亮色' : '当前亮色 · 点击切暗色'}>
+      <svg className="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" />
+        <path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" />
+        <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+      </svg>
+      <svg className="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+      </svg>
+    </button>
+  );
+}
 
 export default function Home() {
   const [tab, setTab] = useState('search'); // search | library | github | monitor
@@ -281,7 +324,7 @@ export default function Home() {
           </div>
           {it.risk && <span className={`chip ${riskBad ? 'err' : ''}`}>风险 {it.risk}</span>}
         </div>
-        <div className="one-liner">{zh || it.description || '（无描述）'}</div>
+        <div className="one-liner">{zh || txt(it.description) || '（无描述）'}</div>
         <div className="chips">
           {it.clusterLabel && it.clusterLabel !== '其他' && <span className="chip platform">{it.clusterLabel}</span>}
           {plats.slice(0, 3).map((p) => <span key={p} className="chip">{PLATFORM_LABEL[p] || p}</span>)}
@@ -294,27 +337,79 @@ export default function Home() {
   };
 
   return (
-    <div className="app">
-      <header className="top">
-        <div>
-          <h1>Skill 雷达 <span>· 短剧</span><i className="ver">v0.04</i></h1>
-          <div className="subtitle">
-            {platforms.length} 个入口 · {apiCount} 个 API 直连 · GitHub 仓库池 {stats?.github?.repos ?? '—'} 个 · 已落库 {stats?.catalog?.total ?? '—'} 条平台副本
+    <>
+      <header className="topbar">
+        <div className="shell topbar-inner">
+          <div className="topbar-left">
+            <div className="brand">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"
+                style={{ color: 'var(--accent)' }} aria-hidden="true">
+                <path d="M12 12 19.5 4.5" />
+                <path d="M20.5 11.5a8.5 8.5 0 1 1-8-8" />
+                <path d="M16.5 11.5a4.5 4.5 0 1 1-4-4" />
+              </svg>
+              <span>Skill 雷达</span>
+              <span className="brand-sub">· 短剧</span>
+              <i className="ver">v0.05</i>
+            </div>
+          </div>
+          <div className="topbar-right">
+            <nav className="tabs">
+              <button className={tab === 'search' ? 'active' : ''} onClick={() => setTab('search')}>搜索</button>
+              <button className={tab === 'library' ? 'active' : ''} onClick={() => setTab('library')}>库内检索</button>
+              <button className={tab === 'github' ? 'active' : ''} onClick={() => setTab('github')}>GitHub 榜单</button>
+              <button className={tab === 'monitor' ? 'active' : ''} onClick={() => setTab('monitor')}>监控面板</button>
+            </nav>
+            <ThemeToggle />
           </div>
         </div>
-        <nav className="tabs">
-          <button className={tab === 'search' ? 'active' : ''} onClick={() => setTab('search')}>搜索</button>
-          <button className={tab === 'library' ? 'active' : ''} onClick={() => setTab('library')}>库内检索</button>
-          <button className={tab === 'github' ? 'active' : ''} onClick={() => setTab('github')}>GitHub 榜单</button>
-          <button className={tab === 'monitor' ? 'active' : ''} onClick={() => setTab('monitor')}>监控面板</button>
-        </nav>
       </header>
+
+      <main className="shell app">
+        {/* ---------- 缝隙式台账：一行数字替代原来的灰字副标题 ---------- */}
+        <div className="stats-ledger">
+          <div className="stat-cell">
+            <div className="stat-lbl">入口平台</div>
+            <div className="stat-val">{platforms.length || '—'}</div>
+            <div className="stat-sub">{fmtLedger(apiCount)} 个 API 直连</div>
+          </div>
+          <div className="stat-cell">
+            <div className="stat-lbl">仓库池</div>
+            <div className="stat-val accent">{fmtLedger(stats?.github?.repos)}</div>
+            <div className="stat-sub">趋势命中 {fmtLedger(stats?.github?.trending)} · 快照 {fmtLedger(stats?.github?.snapshotDays)} 天</div>
+          </div>
+          <div className="stat-cell">
+            <div className="stat-lbl">已落库</div>
+            <div className="stat-val">{fmtLedger(stats?.catalog?.total)}</div>
+            <div className="stat-sub">已分析 {fmtLedger(stats?.catalog?.analyzed)} · 待分析 {fmtLedger(stats?.catalog?.pending)}</div>
+          </div>
+          <div className="stat-cell">
+            <div className="stat-lbl">合集条目</div>
+            <div className="stat-val safe">{fmtLedger(stats?.repoSkills)}</div>
+            <div className="stat-sub">awesome 仓库 README 解析</div>
+          </div>
+        </div>
 
       {/* ================= 搜索（v3 首屏） ================= */}
       {tab === 'search' && (
         <>
           <div className="panel hero">
+            <div className="kicker">
+              <span>短剧垂直</span><span className="sep">/</span>
+              <span>{platforms.length} 个入口</span><span className="sep">/</span>
+              <span>去重后按来源分组</span>
+            </div>
+            <h1 className="hero-title">Skills 聚合搜索</h1>
+            <div className="hero-sub">
+              一次输入，同时查 claudeskills / SkillMD / ClawHub / SkillsMP / 腾讯 SkillHub / CocoLoop / agentskill / Skillselion / GitHub；
+              各平台重复的只留一份。
+            </div>
             <div className="search-row">
+              <svg className="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+              </svg>
               <input type="text" value={q} onChange={(e) => setQ(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') runSearch(); }}
                 placeholder={showIdeaPlaceholder
@@ -336,8 +431,9 @@ export default function Home() {
 
             {plan && (
               <div className="signal">
-                <span className={`badge ${plan.llm ? 'llm' : 'zero'}`}>
-                  {plan.llm ? '🧠 LLM 增强' : '⚡ 零 LLM 消耗'}
+                <span className={`badge ${plan.llm ? 'llm' : 'zero'}`}
+                  title={plan.llm ? '本次触发了一次小模型调用做双语扩写' : '规则扩写，零 token 消耗'}>
+                  {plan.llm ? 'LLM ON' : 'ZERO TOKEN'}
                 </span>
                 <span className="muted">检索式</span>
                 {plan.queries.map((x) => <span key={x} className="q-chip">{x}</span>)}
@@ -407,6 +503,10 @@ export default function Home() {
         <>
           <div className="panel search-panel">
             <div className="search-row">
+              <svg className="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+              </svg>
               <input type="text" value={libQ} onChange={(e) => setLibQ(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') loadLibrary(); }}
                 placeholder="在已落库的快照里检索…" />
@@ -442,7 +542,7 @@ export default function Home() {
                       <div><div className="repo">{s.name}</div><div className="path">★ {fmtStars(s.stars)} · {s.source_repo || '无来源'}</div></div>
                       <button className={`star-btn ${s.is_starred ? 'on' : ''}`} onClick={(e) => toggleStar(e, s)}>{s.is_starred ? '★' : '☆'}</button>
                     </div>
-                    <div className="one-liner">{s.one_liner || (s.description || '').slice(0, 100)}</div>
+                    <div className="one-liner">{txt(s.one_liner) || txt(s.description).slice(0, 100)}</div>
                     <div className="chips">
                       <span className="chip platform">{PLATFORM_LABEL[s.platform] || s.platform}</span>
                       {s.skill_quality && <span className="chip quality">质量 {s.skill_quality}</span>}
@@ -460,7 +560,7 @@ export default function Home() {
                     {data.repoSkills.slice(0, 50).map((s) => (
                       <div key={s.id} className="version">
                         <a href={s.skill_url} target="_blank" rel="noreferrer">{s.owner}/{s.repo} · {s.skill_name}</a>
-                        <span>{(s.description || '').slice(0, 60)}</span>
+                        <span>{txt(s.description).slice(0, 60)}</span>
                       </div>
                     ))}
                   </div>
@@ -513,7 +613,7 @@ export default function Home() {
                       </span>
                     </span>
                     <span className="num"><b>{fmtNum(r.stars)}</b></span>
-                    <span className="desc">{(r.description || '').slice(0, 110)}</span>
+                    <span className="desc">{txt(r.description).slice(0, 110)}</span>
                   </div>
                 ))}
               </div>
@@ -625,7 +725,7 @@ export default function Home() {
                           {list.slice(0, 200).map((it, i) => (
                             <div className="inv-row" key={`${it.skill_url || it.skill_name}-${i}`}>
                               <a href={it.skill_url || '#'} target="_blank" rel="noreferrer">{it.skill_name}</a>
-                              <span>{String(it.description || '').replace(/^[\s:：\-—|]+/, '').slice(0, 110)}</span>
+                              <span>{txt(String(it.description || '').replace(/^[\s:：\-—|]+/, '')).slice(0, 110)}</span>
                               <span className="chip">{it.offDomain ? '非短剧' : it.clusterLabel}</span>
                             </div>
                           ))}
@@ -671,7 +771,7 @@ export default function Home() {
             </div>
             {detail.local_path && <div className="meta">本地：{detail.local_path}</div>}
             <section><h3>LLM 摘要</h3>
-              <div className="one-liner">{detail.one_liner || '未分析'}</div>
+              <div className="one-liner">{txt(detail.one_liner) || '未分析'}</div>
               <div className="chips" style={{ marginTop: 8 }}>
                 {detail.skill_quality && <span className="chip quality">质量 {detail.skill_quality}/5</span>}
                 {detail.content_type && <span className="chip">{detail.content_type}</span>}
@@ -679,12 +779,13 @@ export default function Home() {
                 {detail.tools_used?.map((c) => <span key={c} className="chip tool">{c}</span>)}
               </div>
             </section>
-            <section><h3>原始描述</h3><pre>{detail.description || '（无）'}</pre></section>
+            <section><h3>原始描述</h3><pre>{txt(detail.description) || '（无）'}</pre></section>
             <section><h3>来源</h3><div className="meta">查询词：{detail.query || '—'} · 首次入库 {detail.first_seen_at?.slice(0, 10)}</div></section>
           </div>
         </>
       )}
       {toast && <div className="toast">{toast}</div>}
-    </div>
+      </main>
+    </>
   );
 }
