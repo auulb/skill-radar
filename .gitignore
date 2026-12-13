@@ -16,3 +16,5 @@ local-skills/
 
 .vercel
 .env*
+.tmp/
+.workbuddy/

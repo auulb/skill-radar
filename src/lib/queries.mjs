@@ -78,8 +78,76 @@ export async function clearAnalysis(id) {
   });
 }
 
-/** 监控面板统计 */
-export async function getStats() {
+/* ---------- GitHub 榜单 ---------- */
+
+const isoDay = (offset = 0) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+
+/**
+ * GitHub 侧榜单
+ *  board: today（趋势榜）| stars（总星榜）| growth（增长榜）
+ *  period: day | week | month（仅 growth 用）
+ */
+export async function getGithubBoard({ board = 'today', period = 'week', group = '', limit = 60 } = {}) {
+  const lim = Math.min(Number(limit) || 60, 200);
+
+  if (board === 'today') {
+    const dayRes = await db.execute("SELECT MAX(day) AS d FROM github_trending WHERE board='daily'");
+    const day = dayRes.rows[0]?.d || null;
+    if (!day) return { board, day: null, rows: [] };
+    const res = await db.execute({
+      sql: `SELECT t.full_name, t.rank, t.stars, t.stars_today, t.description, t.language, t.source,
+                   g.group_name, g.sources
+            FROM github_trending t LEFT JOIN github_repos g ON g.full_name = t.full_name
+            WHERE t.board='daily' AND t.day=? ${group ? 'AND g.group_name=?' : "AND (g.group_name IS NULL OR g.group_name!='other')"}
+            ORDER BY COALESCE(t.stars_today,0) DESC, t.rank ASC LIMIT ?`,
+      args: group ? [day, group, lim] : [day, lim],
+    });
+    return { board, day, rows: res.rows.map((r) => ({ ...r, url: `https://github.com/${r.full_name}` })) };
+  }
+
+  if (board === 'stars') {
+    const res = await db.execute({
+      sql: `SELECT full_name, owner, repo, stars, description, language, group_name, sources, skill_hits, last_seen_at
+            FROM github_repos ${group ? 'WHERE group_name=?' : "WHERE group_name!='other'"}
+            ORDER BY stars DESC LIMIT ?`,
+      args: group ? [group, lim] : [lim],
+    });
+    return { board, rows: res.rows.map((r) => ({ ...r, url: `https://github.com/${r.full_name}` })) };
+  }
+
+  // growth：用每日星标快照差分（和「GitHub 增长趋势报告」同一套算法）
+  const days = period === 'day' ? 1 : period === 'month' ? 30 : 7;
+  const cutoff = isoDay(-days);
+  const res = await db.execute({
+    sql: `SELECT g.full_name, g.owner, g.repo, g.description, g.language, g.group_name,
+                 cur.stars AS stars, cur.day AS snap_day,
+                 base.stars AS base_stars, base.day AS base_day,
+                 (cur.stars - base.stars) AS growth
+          FROM github_repos g
+          JOIN repo_stars_daily cur ON cur.full_name = g.full_name
+               AND cur.day = (SELECT MAX(day) FROM repo_stars_daily WHERE full_name = g.full_name)
+          JOIN repo_stars_daily base ON base.full_name = g.full_name
+               AND base.day = (SELECT MIN(day) FROM repo_stars_daily WHERE full_name = g.full_name AND day >= ?)
+          ${group ? 'WHERE g.group_name = ?' : "WHERE g.group_name != 'other'"}
+          ORDER BY growth DESC LIMIT ?`,
+    args: group ? [cutoff, group, lim] : [cutoff, lim],
+  });
+  const snapDays = await db.execute('SELECT COUNT(DISTINCT day) AS n, MIN(day) AS first, MAX(day) AS last FROM repo_stars_daily');
+  const snapInfo = snapDays.rows[0] || {};
+  // 只有一天快照时，差分恒为 0，没有展示价值 —— 直接告诉前端还差几天
+  if ((snapInfo.n || 0) < 2) {
+    return { board, period, periodDays: days, snapshots: snapInfo, needMoreSnapshots: true, rows: [] };
+  }
+  return {
+    board,
+    period,
+    periodDays: days,
+    snapshots: snapInfo,
+    rows: res.rows.map((r) => ({ ...r, url: `https://github.com/${r.full_name}` })),
+  };
+}
+
+/** 监控面板统计 */export async function getStats() {
   const q = async (sql) => (await db.execute(sql)).rows[0] || {};
   const cat = await q(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN analyzed_at IS NOT NULL THEN 1 ELSE 0 END) AS analyzed,
@@ -97,6 +165,12 @@ export async function getStats() {
   for (const r of tagsRes.rows) for (const t of parseArr(r.capabilities)) tagCount[t] = (tagCount[t] || 0) + 1;
   const topTags = Object.entries(tagCount).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name, count]) => ({ name, count }));
 
+  // GitHub 仓库池
+  const ghTotal = await q('SELECT COUNT(*) AS total FROM github_repos');
+  const ghGroups = await db.execute('SELECT group_name, COUNT(*) AS n FROM github_repos GROUP BY group_name ORDER BY n DESC');
+  const ghTrend = await q("SELECT COUNT(*) AS total FROM github_trending WHERE day = (SELECT MAX(day) FROM github_trending)");
+  const ghSnap = await q('SELECT COUNT(DISTINCT day) AS days, MAX(day) AS last FROM repo_stars_daily');
+
   return {
     catalog: { total: cat.total || 0, analyzed: cat.analyzed || 0, starred: cat.starred || 0, pending: cat.pending || 0 },
     repoSkills: repo.total || 0,
@@ -105,5 +179,12 @@ export async function getStats() {
     lastRuns: lastRun.rows,
     lastCostDetail: cost?.detail || null,
     topTags,
+    github: {
+      repos: ghTotal.total || 0,
+      groups: ghGroups.rows,
+      trending: ghTrend.total || 0,
+      snapshotDays: ghSnap.days || 0,
+      lastSnapshot: ghSnap.last || null,
+    },
   };
 }

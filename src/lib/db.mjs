@@ -116,6 +116,49 @@ export async function initDb() {
       key   TEXT PRIMARY KEY,
       value TEXT
     )`,
+
+    /* ---------- GitHub 侧：仓库池 / 星标快照 / 趋势榜 ---------- */
+
+    /* 仓库池：监控清单 + 自动发现 + 趋势榜命中，统一一张表 */
+    `CREATE TABLE IF NOT EXISTS github_repos (
+      full_name    TEXT PRIMARY KEY,
+      owner        TEXT NOT NULL,
+      repo         TEXT NOT NULL,
+      stars        INTEGER NOT NULL DEFAULT 0,
+      description  TEXT,
+      language     TEXT,
+      group_name   TEXT NOT NULL DEFAULT 'discovered',
+      sources      TEXT,
+      skill_hits   INTEGER NOT NULL DEFAULT 0,
+      first_seen_at TEXT NOT NULL,
+      last_seen_at  TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_ghrepos_stars ON github_repos(stars DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_ghrepos_group ON github_repos(group_name)`,
+
+    /* 每日星标快照：增长榜靠它做差分（和「GitHub 增长趋势报告」同一思路） */
+    `CREATE TABLE IF NOT EXISTS repo_stars_daily (
+      full_name TEXT NOT NULL,
+      day       TEXT NOT NULL,
+      stars     INTEGER NOT NULL,
+      PRIMARY KEY (full_name, day)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_starsday_day ON repo_stars_daily(day)`,
+
+    /* 趋势榜命中：来自 github.com/trending 或 githot 归档 */
+    `CREATE TABLE IF NOT EXISTS github_trending (
+      full_name    TEXT NOT NULL,
+      board        TEXT NOT NULL,
+      day          TEXT NOT NULL,
+      rank         INTEGER,
+      stars        INTEGER,
+      stars_today  INTEGER,
+      description  TEXT,
+      language     TEXT,
+      source       TEXT NOT NULL DEFAULT 'github',
+      PRIMARY KEY (full_name, board, day)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_trending_lookup ON github_trending(board, day)`,
   ]);
 }
 
@@ -219,4 +262,72 @@ export async function finishRunLog(id, stats, status = 'success', detail = null)
     sql: `UPDATE run_logs SET finished_at=?, items_new=?, items_upd=?, items_seen=?, errors=?, status=?, detail=? WHERE id=?`,
     args: [now(), stats.items_new ?? 0, stats.items_upd ?? 0, stats.items_seen ?? 0, stats.errors ?? 0, status, detail, id],
   });
+}
+
+/* ---------- GitHub 仓库池 / 快照 / 趋势 ---------- */
+
+const today = () => new Date().toISOString().slice(0, 10);
+const SOURCE_PRIORITY = ['watch', 'trending', 'githot', 'search', 'readme'];
+
+/** 写入或更新仓库池；sources 累加（watch/trending/githot/search） */
+export async function upsertGithubRepo(item) {
+  const { full_name, owner, repo, stars = 0, description = null, language = null, group_name = 'discovered', source = null } = item;
+  if (!full_name || !owner || !repo) return 'skipped';
+  const cur = await db.execute({ sql: 'SELECT sources, stars, group_name FROM github_repos WHERE full_name=?', args: [full_name] });
+  if (!cur.rows.length) {
+    const sources = JSON.stringify(source ? [source] : []);
+    await db.execute({
+      sql: `INSERT INTO github_repos (full_name,owner,repo,stars,description,language,group_name,sources,skill_hits,first_seen_at,last_seen_at)
+            VALUES (?,?,?,?,?,?,?,?,0,?,?)`,
+      args: [full_name, owner, repo, stars, description, language, group_name, sources, now(), now()],
+    });
+    return 'inserted';
+  }
+  const row = cur.rows[0];
+  let list = [];
+  try { list = JSON.parse(row.sources || '[]'); } catch { list = []; }
+  if (source && !list.includes(source)) list.push(source);
+  list = SOURCE_PRIORITY.filter((s) => list.includes(s)).concat(list.filter((s) => !SOURCE_PRIORITY.includes(s)));
+  // 优先保留人工清单的 group（watch 命中的 official/awesome/zh/vertical 不被 discovered 覆盖）
+  const group = row.group_name && row.group_name !== 'discovered' ? row.group_name : group_name;
+  await db.execute({
+    sql: `UPDATE github_repos SET stars=CASE WHEN ?>0 THEN ? ELSE stars END, description=COALESCE(?,description),
+          language=COALESCE(?,language), group_name=?, sources=?, last_seen_at=? WHERE full_name=?`,
+    args: [stars, stars, description, language, group, JSON.stringify(list), now(), full_name],
+  });
+  return 'updated';
+}
+
+/** 记录一次星标快照（同一天多次运行覆盖为最新值） */
+export async function recordStarsSnapshot(rows, day = today()) {
+  if (!rows.length) return 0;
+  await db.batch(rows.map((r) => ({
+    sql: 'INSERT INTO repo_stars_daily (full_name, day, stars) VALUES (?,?,?) ON CONFLICT(full_name, day) DO UPDATE SET stars=excluded.stars',
+    args: [r.full_name, day, r.stars],
+  })), 'write');
+  return rows.length;
+}
+
+/** 记录趋势榜命中 */
+export async function recordTrending(rows, board, day = today(), source = 'github') {
+  if (!rows.length) return 0;
+  await db.batch(rows.map((r) => ({
+    sql: `INSERT INTO github_trending (full_name,board,day,rank,stars,stars_today,description,language,source)
+          VALUES (?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(full_name,board,day) DO UPDATE SET rank=excluded.rank, stars=excluded.stars,
+            stars_today=excluded.stars_today, source=excluded.source`,
+    args: [r.full_name, board, day, r.rank ?? null, r.stars ?? 0, r.stars_today ?? 0, r.description ?? null, r.language ?? null, source],
+  })), 'write');
+  return rows.length;
+}
+
+export async function listGithubRepos() {
+  const res = await db.execute('SELECT full_name, owner, repo, stars FROM github_repos');
+  return res.rows;
+}
+
+/** 上次快照的日期（用于判断是否需要重新抓） */
+export async function latestSnapshotDay() {
+  const res = await db.execute('SELECT MAX(day) AS d FROM repo_stars_daily');
+  return res.rows[0]?.d || null;
 }

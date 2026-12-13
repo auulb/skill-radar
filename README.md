@@ -1,91 +1,98 @@
 # 短剧 Skill 雷达（聚合版）
 
-> **版本 v0.01** · 线上预览：https://skill-radar-delta.vercel.app
+> **版本 v0.02** · 线上预览：https://skill-radar-delta.vercel.app
 
-**核心思路：不爬全量。** 大平台几万个 skill 走**搜索 API**（聚合检索），GitHub 只监控几百个高星 awesome 合集仓库的 README（它们是别人整理好的索引），两者结果落库快照 → LLM 打标签 → Web UI 统一检索。
+**核心思路：不爬全量。** 大平台几万个 skill 走**搜索 API**（聚合检索），GitHub 侧只读 README / 趋势页 / 星标快照，两者结果落库 → LLM 打标签 → Web UI 统一检索与发现。
 
-## 为什么这样设计
+## v0.02 做了什么
 
-一开始的方案是全 GitHub 爬 SKILL.md，但 Reality check：
-- GitHub Code Search API 限流严、单查询最多 1000 条，"全站搜遍"工程上不现实；
-- 大平台（SkillsMP 400 万、LobeHub 33 万、腾讯 SkillHub…）本身有现成搜索 API，抓取既违规又浪费；
-- **awesome 合集仓库是现成的高质量索引**——盯住 `obra/superpowers`(314k★)、`ComposioHQ/awesome-claude-skills`(79k★) 这类仓库的 README，等于借别人的整理成果。
+1. **平台矩阵**：12 个 skills 平台 + 3 个 GitHub 发现源全部在页面上列出来，点一下带着关键词跳到该平台自己的搜索页。
+2. **搜索框对接所有平台**：一次输入并行打到 6~7 个平台的搜索 API，结果按平台分组展示，每组右上角可「去该平台搜」。
+3. **GitHub 仓库池扩容 + 增长榜**：种子仓库 37 → 85，加 GitHub 搜索自动发现、Trending / Githot 趋势抓取、每日 star 快照差分（和「GitHub 增长趋势报告」同一套算法）。
 
-于是架构变成三引擎：**聚合搜索 + 仓库监控 + 快照落库**。
+## 平台矩阵（src/lib/platforms.mjs）
+
+| 平台 | 规模 | 状态 | 接口 / 入口 |
+|---|---|---|---|
+| **claudeskills.info** | ~25 万 | ✅ API | `claudeskills.info/api/v1/search` 公开，中文语义好 |
+| **agentskill.sh** | ~11 万 | ✅ API | `agentskill.sh/api/skills`，带质量分/热榜分/安装量 |
+| **SkillMD** | 113 万+ | ✅ API | `skillmd.com/api/search`，带安全扫描 verdict |
+| **ClawHub** | OpenClaw 生态 | ✅ API | `clawhub.ai/api/search`（clawhub.com 会 307 到 .ai） |
+| **腾讯 SkillHub** | 国内 | ✅ API | `api.skillhub.cn/api/v1/search`，带中文描述 |
+| **CocoLoop** | 5000+ 国内 | ✅ API | `api.cocoloop.cn/api/v1/store/skills`，CLS 安全评级 |
+| **SkillsMP** | 400 万+ | ⚠️ 配额 | `skillsmp.com/api/v1/skills/search`，无 key 每天 50 次 |
+| **skills.sh (Vercel)** | 9 万+ | ⚠️ OIDC | 需 Vercel OIDC，只有部署在 Vercel 上才可能直连 |
+| LobeHub / Skills Directory / OfficialSkills / AgenticSkills / ClawHub 镜像 / 智谱 AgentMore | 33 万 ~ 660 厂商 | 🔗 跳转 | 无公开搜索 API，卡片点击直接去站内搜 |
+
+新增连接器：在 `src/lib/connectors/index.mjs` 写一个 `searchXxx(query, limit)` 返回标准化数组，注册进 `CONNECTORS` 即可；平台元数据写在 `platforms.mjs`。
+
+## GitHub 侧（仓库池 / 趋势 / 增长）
+
+四路信号合到一个仓库池（`github_repos`）：
+
+| 信号 | 来源 | 落表 |
+|---|---|---|
+| 人工种子 | `sources.mjs` 的 `WATCH_REPOS`（85 个：官方 / 技能框架 / awesome 合集 / 中文生态 / 短剧视频垂直） | `github_repos` + `watch_repos` |
+| 自动发现 | GitHub Search API（`topic:claude-skills`、`awesome agent skills`、`seedance`、`短剧`…） | `github_repos(group=discovered/vertical)` |
+| 趋势榜 | `github.com/trending` 日/周/月 + `githot.dev/archive` 回补 | `github_trending`（带今日新增 star） |
+| 增长差分 | 每日 `repo_stars_daily` 快照 | 增长榜 = 最新 star − 周期起点 star |
+
+榜单算法参考了 GitHub 增长趋势日报的做法：**高星不等于高价值，star 增长差分才是发现新 skill 的信号**。
+
+```bash
+npm run discover               # 种子 + 搜索发现 + 趋势 + 星标快照（全流程）
+npm run discover -- --days=7   # Githot 回补最近 7 天
+npm run discover -- --skip-snapshot
+```
 
 ## 快速开始
 
 ```bash
 npm install
-cp .env.example .env          # 可选：填 LLM_API_KEY 才有 AI 摘要；聚合搜索无需 key
+cp .env.example .env          # 可选：LLM_API_KEY（AI 摘要）、GITHUB_TOKEN（提高速率）
 npm run db:init
 
-# 采集（claudeskills.info 公开 API 无需 token，开箱即用）
-npm run aggregate:search      # 16 个查询词 × 平台，落库快照
-npm run aggregate:watch       # 监控 awesome 仓库 README（37 个种子仓库）
-
+npm run discover              # GitHub 仓库池 + 趋势 + 快照
+npm run aggregate:search      # 17 个查询词 × 各平台，落库快照
 npm run analyze               # LLM 打标签（需 LLM_API_KEY）
 npm run dev                   # http://localhost:3000
 ```
 
 单个查询验证：`node scripts/aggregate.mjs --mode=aggregate --q=短剧 --limit=8`
 
-## 聚合平台（src/lib/sources.mjs 有完整清单）
-
-| 平台 | 规模 | API | 状态 |
-|---|---|---|---|
-| **claudeskills.info** | ~25 万 | 公开 API `/api/v1/search`，支持中文语义 | ✅ 已接入，首选 |
-| **SkillsMP** | 400 万+ SKILL.md | `/api/v1/skills/search`，实测无 key 可搜 | ✅ 已接入 |
-| skills.sh (Vercel) | 9 万+ | 搜索 API 需 Vercel OIDC | ⏸ 待接入 |
-| LobeHub Skills | 33 万+ | 有 Agent 入口 skill.md | ⏸ 待验证 |
-| agentskill.sh / SkillMD / Skills Directory / SkillHub(腾讯) / 扣子 / 智谱 AgentMore / OfficialSkills / AgenticSkills… | — | 形态各异 | 📋 已调研，见 sources.mjs |
-
-新增连接器：在 `src/lib/connectors/index.mjs` 实现 `search(query,limit)` 标准化函数，注册到 `CONNECTORS` 即可。
-
-## GitHub 监控仓库（37 个种子）
-
-官方标杆：`anthropics/skills`(189k★)、`vercel-labs/skills`(38k★)、`bytedance/agentkit-samples`(含 seedance)
-高星合集：`mattpocock/skills`(318k★)、`obra/superpowers`(314k★)、`addyosmani/agent-skills`(114k★)、`ComposioHQ/awesome-claude-skills`(79k★)、`VoltAgent/awesome-agent-skills`(37k★)、`sickn33/agentic-awesome-skills`(49k★)…
-中文合集：`libukai/awesome-agent-skills`、`BofanZhou/Awesome-agent-skills-zh`、`JimLiu/baoyu-skills`…
-垂直：`songguoxs/seedance-prompt-skill`(3k★，即梦/Seedance)
-
-**监控方式**：每次只 `GET raw.githubusercontent.com/{owner}/{repo}/HEAD/README.md`（1 次请求/仓库），正则解析出 GitHub 链接+描述，按领域词表过滤后落库。不抓文件树、不抓单个 skill 内容。README hash 变化才重新解析。
-
 ## 数据流
 
 ```
-查询词表(16) × 聚合平台(2) ──搜索 API──> 原始结果
-                                    │ 领域相关性过滤（短剧/剧本/即梦/Seedance/分镜…）
-                                    ▼
-awesome 仓库(37) ──README──> 解析链接 ──过滤──> 仓库条目 ──┐
-                                                          ▼
-                                              catalog_items / repo_skills（快照落库）
-                                                          │ 去重(platform+id) / 版本hash
-                                                          ▼
-                                              LLM 打标签（可选，跟随主体）
-                                                          ▼
-                                              Web UI 三视图：库内检索 / 实时聚合 / 监控面板
+17 个查询词 × 平台(6~7 个 API) ──搜索──> 原始结果 ──领域过滤──> catalog_items
+GitHub 种子(85) + Search 发现 ─┐
+github.com/trending ──────────┼─> github_repos / github_trending / repo_stars_daily
+githot.dev 归档 ──────────────┤
+每日 star 快照 ───────────────┘
+        ▼
+Web UI 四视图：跨平台搜索 / 库内检索 / GitHub 榜单 / 监控面板
 ```
 
-## 三个界面
+## 四个界面
 
-- **库内检索**：搜索已落库快照，按平台/类型/质量分/收藏筛选，看详情、clone、重新分析。
-- **实时聚合**：直接调各平台 API 即时搜索（不落库），用于试探新关键词。
-- **监控面板**：聚合快照数、仓库条目数、监控仓库覆盖、平台分布、高频标签、最近运行与花费。
+- **跨平台搜索**：一个词并行搜所有 API 平台，结果按平台分组；下方平台矩阵可点卡片直达各平台站内搜索；可勾选只搜某几个平台、只看短剧领域相关。
+- **库内检索**：检索已落库快照，按平台/类型/质量分/收藏筛选，看详情、clone、重新分析。
+- **GitHub 榜单**：今日趋势 / 总星榜 / 增长榜（日·周·月），可按分组（官方、技能框架、awesome 合集、中文生态、短剧视频、自动发现）过滤。
+- **监控面板**：平台快照数、仓库池规模、快照天数、README 监控覆盖、平台分布、最近运行。
 
 ## 去重与版本
 
 - 聚合结果：`UNIQUE(platform, platform_id)`，重复命中只更新 `last_seen_at`；`content_hash = sha256(name|description)` 变化才触发重新分析。
-- 仓库条目：`UNIQUE(owner, repo, skill_name)`。
+- 仓库池：`full_name` 主键，`sources` 累积来源（watch / search / trending / githot），人工分的组不会被自动发现覆盖。
+- 星标快照：`(full_name, day)` 唯一，同日多次运行覆盖为最新值。
 
-## 二期（可选）
+## 部署
 
-Vercel 部署 + Turso（`DATABASE_URL` 换 `libsql://` 即可，数据层不变）+ GitHub Actions 定时跑 `aggregate`。skills.sh 的 OIDC 认证在 Vercel 环境下才能用，届时接入即可。
+- 线上：Vercel（`next build`，`DATABASE_URL` 缺省时把仓库里的 `data/skills.db` 复制到 `/tmp` 只读使用）
+- 想持久化写入（收藏 / 重新分析）：把 `DATABASE_URL` 换成 Turso `libsql://xxx.turso.io?authToken=xxx`，数据层代码不用改。
+- 定时刷新：GitHub Actions 里跑 `npm run discover && npm run aggregate`，或接 Vercel Cron。
 
-## 验收清单（建议与老板书面确认）
+## 已知限制
 
-- [ ] 跨平台聚合搜索命中短剧/剧本/即梦/Seedance 相关 skill
-- [ ] 大平台不抓取，仅走搜索 API
-- [ ] awesome 仓库只读 README 做监控，几百个量级
-- [ ] 结果去重落库，快照可刷新，LLM 打中文标签
-- [ ] Web UI 三视图 + 收藏 + clone
+- 写操作在 Vercel 上不跨实例持久化（临时目录），收藏/重新分析只在当前实例有效。
+- SkillsMP 无 key 时每天 50 次配额；skills.sh 需要 Vercel OIDC，本地跑必然失败（UI 会显示「失败：需 Vercel OIDC」）。
+- 部分平台（LobeHub、Skills Directory 等）只有站内搜索，暂无公开 API，只能跳转。
