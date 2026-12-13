@@ -1,47 +1,69 @@
 'use client';
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { clusterWall } from '@/lib/domain.mjs';
 
 const PLATFORM_LABEL = {
-  claudeskills: 'claudeskills.info',
-  agentskill: 'agentskill.sh',
+  claudeskills: 'claudeskills',
+  agentskill: 'agentskill',
   skillmd: 'SkillMD',
   clawhub: 'ClawHub',
-  skillhub: '腾讯 SkillHub',
+  skillhub: 'SkillHub',
   cocoloop: 'CocoLoop',
   skillsmp: 'SkillsMP',
   skillssh: 'skills.sh',
+  skillselion: 'Skillselion',
+  'claude-marketplaces': 'Claude Marketplaces',
+  smithery: 'Smithery',
+  xia345: 'xia345',
+  'coze-skills': '扣子',
+  'kimi-claw': 'Kimi Claw',
+  agensi: 'Agensi',
+  lingji: '灵玑',
+  'red-skill': 'Red Skill',
 };
 
 const GROUP_LABEL = {
   official: '官方',
-  framework: '技能框架',
-  awesome: 'awesome 合集',
+  framework: '框架/体系',
+  awesome: '合集索引',
+  tracker: '聚合跟踪',
+  single: '单体技能仓',
+  material: '素材/案例',
+  other: '非 skill',
   zh: '中文生态',
   vertical: '短剧/视频',
   discovered: '自动发现',
-  other: '非 skill 仓库',
 };
 
-const BOARD_LABEL = { today: '今日趋势', stars: '总星榜', growth: '增长榜' };
-const PERIOD_LABEL = { day: '日', week: '周', month: '月' };
+const BOARD_LABEL = { stars: '总星榜', aggregate: 'Skill 聚合榜', single: '单 Skill 榜' };
+
+const ROLE_LABEL = { official: '官方', framework: '框架/体系', awesome: '合集索引', tracker: '聚合跟踪', single: '单体技能仓', material: '素材/案例', other: '非 skill' };
 
 const fmtStars = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
 const fmtNum = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0));
 const withQ = (tpl, q) => (tpl || '#').replace('{q}', encodeURIComponent((q || '').trim()));
 
+/** 输入是「关键词」还是「一句想法」——决定 placeholder，也提示用户零 LLM 也能用 */
+const IDEA_RE = /我想|我想做|帮我|能不能|有没有|怎么|如何|想要|希望|求个|需要一|给我|适合|推荐|做一个|搞个|做个/i;
+const looksIdea = (s = '') => IDEA_RE.test(s) || (s.match(/[\u4e00-\u9fa5]/g) || []).length > 12;
+
 export default function Home() {
   const [tab, setTab] = useState('search'); // search | library | github | monitor
-  const [q, setQ] = useState('短剧');
+
+  /* ---- 流式搜索 ---- */
+  const [q, setQ] = useState('分镜');
+  const [plan, setPlan] = useState(null);
+  const [sections, setSections] = useState([]);
+  const [zhMap, setZhMap] = useState({});
+  const [streaming, setStreaming] = useState(false);
+  const [doneInfo, setDoneInfo] = useState(null);
+  const [searchedQ, setSearchedQ] = useState('');
+  const abortRef = useRef(null);
+  const wall = useMemo(() => clusterWall().filter((c) => c.key !== 'other'), []);
 
   /* ---- 平台矩阵 ---- */
   const [platforms, setPlatforms] = useState([]);
   const [apiCount, setApiCount] = useState(0);
-  const [picked, setPicked] = useState([]); // 选中的 API 平台 id；空 = 全部
-
-  /* ---- 跨平台搜索结果 ---- */
-  const [rt, setRt] = useState(null); // { results, platforms, errors, raw, ms }
-  const [relevant, setRelevant] = useState(false);
-  const [searching, setSearching] = useState(false);
 
   /* ---- 库内检索 ---- */
   const [filters, setFilters] = useState({ platform: '', type: '', minQuality: '', starred: '', sort: 'stars' });
@@ -50,13 +72,15 @@ export default function Home() {
   const [libLoading, setLibLoading] = useState(false);
 
   /* ---- GitHub 榜单 ---- */
-  const [ghBoard, setGhBoard] = useState('today');
-  const [ghPeriod, setGhPeriod] = useState('week');
-  const [ghGroup, setGhGroup] = useState('');
+  const [ghBoard, setGhBoard] = useState('stars');
   const [gh, setGh] = useState(null);
   const [ghLoading, setGhLoading] = useState(false);
 
   const [stats, setStats] = useState(null);
+  const [repoView, setRepoView] = useState(null); // 点仓库展开的清单
+  const [repoQ, setRepoQ] = useState('');
+  const [repoCluster, setRepoCluster] = useState('');
+  const [repoShowOff, setRepoShowOff] = useState(false);
   const [detail, setDetail] = useState(null);
   const [toast, setToast] = useState('');
   const [busy, setBusy] = useState(false);
@@ -77,19 +101,6 @@ export default function Home() {
     try { const r = await fetch('/api/stats'); const d = await r.json(); if (d.ok) setStats(d); } catch {}
   }, []);
 
-  const runSearch = useCallback(async (keyword = q) => {
-    if (!keyword.trim()) return;
-    setSearching(true);
-    try {
-      const qs = new URLSearchParams({ q: keyword, limit: '12', relevant: relevant ? '1' : '0' });
-      if (picked.length) qs.set('platforms', picked.join(','));
-      const r = await fetch(`/api/search/realtime?${qs}`);
-      const d = await r.json();
-      if (d.ok) setRt(d); else flash(`搜索失败：${d.error}`);
-    } catch { flash('搜索失败'); }
-    setSearching(false);
-  }, [q, relevant, picked]);
-
   const loadLibrary = useCallback(async () => {
     setLibLoading(true);
     const qs = new URLSearchParams({ ...filters, ...(libQ ? { q: libQ } : {}) });
@@ -104,22 +115,97 @@ export default function Home() {
   const loadGithub = useCallback(async () => {
     setGhLoading(true);
     try {
-      const qs = new URLSearchParams({ board: ghBoard, period: ghPeriod, group: ghGroup });
+      const qs = new URLSearchParams({ board: ghBoard, limit: '120' });
       const r = await fetch(`/api/github/board?${qs}`);
       const d = await r.json();
       if (d.ok) setGh(d); else flash(`加载榜单失败：${d.error}`);
     } catch { flash('加载榜单失败'); }
     setGhLoading(false);
-  }, [ghBoard, ghPeriod, ghGroup]);
+  }, [ghBoard]);
 
+  /* ---------------- 流式搜索 ---------------- */
+
+  const handleEvent = useCallback((ev) => {
+    if (ev.type === 'plan') { setPlan(ev); return; }
+    if (ev.type === 'platform') {
+      setSections((prev) => [...prev.filter((s) => s.id !== ev.id), ev]);
+      return;
+    }
+    if (ev.type === 'refine') {
+      const byUid = new Map(ev.items.map((r) => [r.uid, r]));
+      setSections((prev) => prev.map((sec) => ({
+        ...sec,
+        items: (sec.items || []).map((it) => {
+          const r = byUid.get(it.uid);
+          return r ? { ...it, ...r } : it;
+        }),
+      })));
+      return;
+    }
+    if (ev.type === 'zh') { setZhMap(ev.map || {}); return; }
+    if (ev.type === 'done') { setDoneInfo(ev); setStreaming(false); return; }
+    if (ev.type === 'error') { flash(`搜索出错：${ev.error}`); setStreaming(false); }
+  }, []);
+
+  const runSearch = useCallback(async (keyword) => {
+    const term = String(keyword ?? q).trim();
+    if (!term) return;
+    setQ(term);
+    setSearchedQ(term);
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setStreaming(true);
+    setPlan(null);
+    setSections([]);
+    setZhMap({});
+    setDoneInfo(null);
+
+    try {
+      const res = await fetch(`/api/search/stream?q=${encodeURIComponent(term)}&limit=8`, { signal: ctrl.signal });
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          try { handleEvent(JSON.parse(line)); } catch { /* 半行，等下一次 */ }
+        }
+      }
+    } catch (e) {
+      if (e.name !== 'AbortError') flash(`搜索失败：${e.message}`);
+      setStreaming(false);
+    }
+  }, [q, handleEvent]);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
   useEffect(() => { loadPlatforms(); loadStats(); }, [loadPlatforms, loadStats]);
-  useEffect(() => { if (tab === 'search' && !rt) runSearch(q); }, [tab, rt, runSearch]); // eslint-disable-line
+  useEffect(() => { runSearch('分镜'); }, []); // eslint-disable-line
   useEffect(() => { if (tab === 'library') loadLibrary(); }, [tab, loadLibrary]);
   useEffect(() => { if (tab === 'github') loadGithub(); }, [tab, loadGithub]);
-
-  useEffect(() => { if (tab === 'github') loadGithub(); }, [ghBoard, ghPeriod, ghGroup]); // eslint-disable-line
+  useEffect(() => { if (tab === 'github') loadGithub(); }, [ghBoard]); // eslint-disable-line
 
   /* ---------------- 交互 ---------------- */
+
+  const openRepo = async (fullName) => {
+    setRepoQ('');
+    setRepoCluster('');
+    setRepoShowOff(false);
+    setRepoView({ loading: true, repo: { full_name: fullName, url: `https://github.com/${fullName}` }, inventory: [], clusters: [], copies: [] });
+    try {
+      const r = await fetch(`/api/github/repo?full_name=${encodeURIComponent(fullName)}&limit=800`);
+      const d = await r.json();
+      if (d.ok) setRepoView(d);
+      else { flash(`打不开：${d.error}`); setRepoView(null); }
+    } catch { flash('打不开仓库'); setRepoView(null); }
+  };
 
   const openDetail = async (id) => {
     const r = await fetch(`/api/skills/${id}`);
@@ -150,91 +236,161 @@ export default function Home() {
     else flash(`失败：${d.error}`);
   };
 
-  const togglePick = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
-
   /* ---------------- 派生数据 ---------------- */
 
   const skillPlatforms = useMemo(() => platforms.filter((p) => p.group === 'skills'), [platforms]);
   const githubSources = useMemo(() => platforms.filter((p) => p.group === 'github'), [platforms]);
-
-  const grouped = useMemo(() => {
-    if (!rt?.results) return [];
-    const map = new Map();
-    for (const it of rt.results) {
-      if (!map.has(it.platform)) map.set(it.platform, []);
-      map.get(it.platform).push(it);
-    }
-    const order = (rt.platforms || []).map((p) => p.id);
-    return [...map.entries()].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
-  }, [rt]);
-
-  const statusOf = (pid) => (rt?.platforms || []).find((p) => p.id === pid) || null;
+  const totalKept = useMemo(() => sections.reduce((n, s) => n + (s.items?.length || 0), 0), [sections]);
+  const showIdeaPlaceholder = looksIdea(q);
 
   /* ---------------- 渲染 ---------------- */
 
   const PlatformCard = ({ p }) => (
-    <a className={`plat-card ${p.live ? 'live' : 'link'}`} href={withQ(p.search, q)} target="_blank" rel="noreferrer"
-      title={p.api && !p.live ? `${p.note}（当前环境不可直连）` : p.note}>
+    <a className={`plat-card ${p.live ? 'live' : 'link'} ${p.status === 'verify' ? 'verify' : ''}`}
+      href={p.status === 'verify' ? undefined : withQ(p.search, searchedQ || q)}
+      target="_blank" rel="noreferrer"
+      title={p.status === 'verify' ? '入口待核实' : (p.api && !p.live ? `${p.note}（当前环境不可直连）` : p.note)}>
       <div className="plat-top">
         <span className="plat-name">{p.name}</span>
         <span className={`dot ${p.live ? 'on' : 'off'}`} />
       </div>
-      <div className="plat-meta">{p.scale} · {p.region === 'cn' ? '国内' : '海外'}</div>
+      <div className="plat-meta">{p.scale} · {p.region === 'cn' ? '国内' : '海外'}{p.layer ? ` · ${p.layer}` : ''}</div>
       <div className="plat-note">{p.note}</div>
-      <div className="plat-foot">{p.live ? 'API 直连' : '点击跳转搜索'} {q ? `· 搜「${q}」↗` : '↗'}</div>
+      <div className="plat-foot">
+        {p.status === 'verify' ? '入口待核实' : p.live ? 'API 直连' : '点击跳转搜索'}
+        {p.status !== 'verify' && searchedQ ? ` · 搜「${searchedQ}」↗` : ' ↗'}
+      </div>
     </a>
   );
+
+  const ResultCard = ({ it }) => {
+    const zh = zhMap[it.uid];
+    const plats = it.platforms || [it.platform];
+    const riskBad = it.risk && /critical|high/i.test(it.risk);
+    return (
+      <div className="skill-card">
+        <div className="row1">
+          <div>
+            <div className="repo">{it.name}</div>
+            <div className="path">
+              {it.repo || '—'}
+              {it.stars ? ` · ★ ${fmtStars(it.stars)}` : ''}
+              {it.installs ? ` · ⤓ ${fmtNum(it.installs)}` : ''}
+              {it.installsLastDay ? ` · 今日 +${it.installsLastDay}` : ''}
+            </div>
+          </div>
+          {it.risk && <span className={`chip ${riskBad ? 'err' : ''}`}>风险 {it.risk}</span>}
+        </div>
+        <div className="one-liner">{zh || it.description || '（无描述）'}</div>
+        <div className="chips">
+          {it.clusterLabel && it.clusterLabel !== '其他' && <span className="chip platform">{it.clusterLabel}</span>}
+          {plats.slice(0, 3).map((p) => <span key={p} className="chip">{PLATFORM_LABEL[p] || p}</span>)}
+          {plats.length > 3 && <span className="chip">+{plats.length - 3}</span>}
+          {zh && <span className="chip tool">已译</span>}
+        </div>
+        {it.url && <a className="mini-link" href={it.url} target="_blank" rel="noreferrer">打开 ↗</a>}
+      </div>
+    );
+  };
 
   return (
     <div className="app">
       <header className="top">
         <div>
-          <h1>短剧 Skill <span>雷达</span><i className="ver">v0.02</i></h1>
-          <div className="subtitle">{platforms.length} 个平台入口 · {apiCount} 个 API 直连 · GitHub 仓库池 {stats?.github?.repos ?? '—'} 个</div>
+          <h1>Skill 雷达 <span>· 短剧</span><i className="ver">v0.04</i></h1>
+          <div className="subtitle">
+            {platforms.length} 个入口 · {apiCount} 个 API 直连 · GitHub 仓库池 {stats?.github?.repos ?? '—'} 个 · 已落库 {stats?.catalog?.total ?? '—'} 条平台副本
+          </div>
         </div>
         <nav className="tabs">
-          <button className={tab === 'search' ? 'active' : ''} onClick={() => setTab('search')}>跨平台搜索</button>
+          <button className={tab === 'search' ? 'active' : ''} onClick={() => setTab('search')}>搜索</button>
           <button className={tab === 'library' ? 'active' : ''} onClick={() => setTab('library')}>库内检索</button>
           <button className={tab === 'github' ? 'active' : ''} onClick={() => setTab('github')}>GitHub 榜单</button>
           <button className={tab === 'monitor' ? 'active' : ''} onClick={() => setTab('monitor')}>监控面板</button>
         </nav>
       </header>
 
-      {/* ================= 跨平台搜索 ================= */}
+      {/* ================= 搜索（v3 首屏） ================= */}
       {tab === 'search' && (
         <>
-          <div className="panel search-panel">
+          <div className="panel hero">
             <div className="search-row">
               <input type="text" value={q} onChange={(e) => setQ(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') runSearch(); }}
-                placeholder="一个词搜遍所有平台：短剧 / 剧本 / 分镜 / 即梦 / Seedance…" />
-              <button className="btn" onClick={() => runSearch()} disabled={searching}>
-                {searching ? '搜索中…' : '全部平台一起搜'}
+                placeholder={showIdeaPlaceholder
+                  ? '直接说你想做什么，比如「竖屏短剧的分镜，角色要前后一致」'
+                  : '一个词就够：分镜 / 剧本 / 即梦 / Seedance …'} />
+              <button className="btn" onClick={() => runSearch()} disabled={streaming}>
+                {streaming ? '搜索中…' : '搜索'}
               </button>
             </div>
-            <div className="hint">
-              已接入 API 的平台会直接返回结果；其余平台点卡片即带着关键词跳到它自己的搜索页。
-              {rt && <span> · 本轮 {rt.raw} 条原始命中，耗时 {rt.ms}ms</span>}
-            </div>
-            <div className="filters" style={{ marginTop: 10 }}>
-              <label><input type="checkbox" checked={relevant} onChange={(e) => setRelevant(e.target.checked)} /> 只看短剧领域相关</label>
-              <span className="muted" style={{ fontSize: 12 }}>API 直连：</span>
-              {skillPlatforms.filter((p) => p.live).map((p) => (
-                <label key={p.id} className="chip-check">
-                  <input type="checkbox" checked={picked.includes(p.api)} onChange={() => togglePick(p.api)} />
-                  {p.name}
-                </label>
+
+            <div className="cluster-wall">
+              <span className="wall-label">或点一个意图簇：</span>
+              {wall.map((c) => (
+                <button key={c.key} className="cluster-chip" onClick={() => runSearch(c.queries[0] || c.label)}>
+                  {c.label}
+                </button>
               ))}
-              {picked.length > 0 && <button className="mini-btn" onClick={() => setPicked([])}>清空选择</button>}
             </div>
+
+            {plan && (
+              <div className="signal">
+                <span className={`badge ${plan.llm ? 'llm' : 'zero'}`}>
+                  {plan.llm ? '🧠 LLM 增强' : '⚡ 零 LLM 消耗'}
+                </span>
+                <span className="muted">检索式</span>
+                {plan.queries.map((x) => <span key={x} className="q-chip">{x}</span>)}
+                {doneInfo && (
+                  <span className="muted stat">
+                    命中 {doneInfo.raw} → 去重后 {doneInfo.kept}（吃掉 {doneInfo.deduped} 条重复）· {doneInfo.ms}ms
+                    {(doneInfo.tokens?.in + doneInfo.tokens?.out) > 0
+                      ? ` · token ${doneInfo.tokens.in}+${doneInfo.tokens.out}`
+                      : ' · 0 token'}
+                  </span>
+                )}
+                {plan.llmError && <span className="chip err">LLM 失败已退化：{plan.llmError}</span>}
+              </div>
+            )}
           </div>
 
-          {/* 平台矩阵 */}
-          <div className="panel">
-            <div className="panel-head">
-              <h2>全部平台（{platforms.length}）</h2>
-              <span className="muted">点卡片 = 到该平台搜索「{q || '…'}」</span>
+          {streaming && sections.length === 0 && <div className="empty">正在并行查询各平台…</div>}
+
+          {sections.map((sec) => (
+            <section key={sec.id} className="plat-result">
+              <div className="plat-result-head">
+                <b>{sec.name}</b>
+                {sec.skipped ? <span className="chip skip">未启用</span> : null}
+                {sec.timeout ? <span className="chip err">超时未返回</span> : null}
+                {sec.late ? <span className="chip">迟到补位</span> : null}
+                {!sec.skipped && (
+                  <span className="muted">
+                    {sec.kept ?? 0}/{sec.count ?? 0} 条{sec.ms ? ` · ${sec.ms}ms` : ''}
+                    {sec.count > sec.kept ? ` · 其余 ${sec.count - sec.kept} 条与前面重复` : ''}
+                  </span>
+                )}
+                {sec.error && !sec.items?.length ? <span className="chip err">失败：{sec.error}</span> : null}
+                {sec.items?.length > 0 && (
+                  <a className="mini-link" href={withQ(skillPlatforms.find((p) => p.api === sec.id)?.search, searchedQ)}
+                    target="_blank" rel="noreferrer">去该平台搜 ↗</a>
+                )}
+              </div>
+              {sec.items?.length > 0 && (
+                <div className="skill-grid">
+                  {sec.items.map((it) => <ResultCard key={`${sec.id}:${it.uid}`} it={it} />)}
+                </div>
+              )}
+            </section>
+          ))}
+
+          {!streaming && doneInfo && totalKept === 0 && (
+            <div className="empty">
+              没有命中。换个说法，或点上面的意图簇；也可以展开下面的平台矩阵去站内搜。
             </div>
+          )}
+
+          <details className="panel matrix">
+            <summary>全部 {platforms.length} 个平台入口（{apiCount} 个 API 直连）</summary>
             <div className="plat-grid">
               {skillPlatforms.map((p) => <PlatformCard key={p.id} p={p} />)}
             </div>
@@ -242,62 +398,7 @@ export default function Home() {
             <div className="plat-grid">
               {githubSources.map((p) => <PlatformCard key={p.id} p={p} />)}
             </div>
-          </div>
-
-          {/* 结果 */}
-          <div className="panel">
-            <div className="panel-head">
-              <h2>搜索结果</h2>
-              {(rt?.platforms || []).length > 0 && (
-                <div className="plat-stats">
-                  {rt.platforms.map((s) => (
-                    <span key={s.id} className={`chip ${s.skipped ? 'skip' : s.ok ? 'ok' : 'err'}`} title={s.error || ''}>
-                      {PLATFORM_LABEL[s.id] || s.id} {s.skipped ? '未启用' : s.ok ? `${s.count} 条` : `失败：${s.error}`}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-            {searching && <div className="empty">正在并行查询各平台…</div>}
-            {!searching && rt && rt.results.length === 0 && (
-              <div className="empty">没有命中。试试别的关键词，或直接点上面的平台卡片去它们站内搜。</div>
-            )}
-            {!searching && grouped.map(([pid, items]) => (
-              <section key={pid} className="plat-result">
-                <div className="plat-result-head">
-                  <b>{PLATFORM_LABEL[pid] || pid}</b>
-                  <span className="muted">{statusOf(pid)?.count ?? items.length} 条 · {statusOf(pid)?.ms ?? 0}ms</span>
-                  <a className="mini-link" href={withQ(skillPlatforms.find((p) => p.api === pid)?.search, q)} target="_blank" rel="noreferrer">去该平台搜 ↗</a>
-                </div>
-                <div className="skill-grid">
-                  {items.map((s, i) => (
-                    <div key={`${pid}${i}`} className="skill-card">
-                      <div className="row1">
-                        <div>
-                          <div className="repo">{s.name}</div>
-                          <div className="path">
-                            {s.stars ? `★ ${fmtStars(s.stars)}` : '—'}
-                            {s.extra?.downloads ? ` · ⤓ ${fmtNum(s.extra.downloads)}` : ''}
-                            {s.extra?.installs ? ` · 装 ${fmtNum(s.extra.installs)}` : ''}
-                            {s.source_repo ? ` · ${s.source_repo}` : ''}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="one-liner">{(s.description || '').slice(0, 130)}</div>
-                      <div className="chips">
-                        {s.category && <span className="chip">{s.category}</span>}
-                        {s.extra?.security && <span className="chip quality">安全 {s.extra.security}</span>}
-                        {s.extra?.verdict && <span className="chip quality">扫描 {s.extra.verdict}</span>}
-                        {s.extra?.quality ? <span className="chip quality">质量 {s.extra.quality}</span> : null}
-                        {s.extra?.official && <span className="chip tool">官方</span>}
-                      </div>
-                      {s.source_url && <a className="mini-link" href={s.source_url} target="_blank" rel="noreferrer">打开 ↗</a>}
-                    </div>
-                  ))}
-                </div>
-              </section>
-            ))}
-          </div>
+          </details>
         </>
       )}
 
@@ -370,7 +471,7 @@ export default function Home() {
         </>
       )}
 
-      {/* ================= GitHub 榜单 ================= */}
+      {/* ================= GitHub 榜单（v3：总星榜 / Skill 聚合榜 / 单 Skill 榜） ================= */}
       {tab === 'github' && (
         <>
           <div className="panel search-panel">
@@ -380,62 +481,38 @@ export default function Home() {
                   <button key={k} className={ghBoard === k ? 'active' : ''} onClick={() => setGhBoard(k)}>{v}</button>
                 ))}
               </div>
-              {ghBoard === 'growth' && (
-                <div className="seg">
-                  {Object.entries(PERIOD_LABEL).map(([k, v]) => (
-                    <button key={k} className={ghPeriod === k ? 'active' : ''} onClick={() => setGhPeriod(k)}>{v}榜</button>
-                  ))}
-                </div>
-              )}
-              <select value={ghGroup} onChange={(e) => setGhGroup(e.target.value)}>
-                <option value="">全部分组</option>
-                {Object.entries(GROUP_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </select>
               <span className="muted" style={{ fontSize: 12 }}>
-                {ghBoard === 'today' && gh?.day ? `趋势日：${gh.day}` : ''}
-                {ghBoard === 'growth' && gh?.snapshots ? `快照 ${gh.snapshots.n || 0} 天 · 基准 ${gh.rows?.[0]?.base_day || '—'}` : ''}
+                {gh?.counts ? `仓库池：聚合 ${(gh.counts.awesome || 0) + (gh.counts.tracker || 0)} · 单体 ${gh.counts.single || 0} · 官方 ${gh.counts.official || 0} · 框架 ${gh.counts.framework || 0} · 非 skill ${gh.counts.other || 0}` : ''}
               </span>
             </div>
             <div className="hint">
-              {ghBoard === 'today' && '来自 github.com/trending 与 githot.dev 归档的当日趋势，按今日新增 star 排序。'}
-              {ghBoard === 'stars' && '仓库池里按总 star 排序 —— 高星不等于高价值，配合增长榜看新项目。'}
-              {ghBoard === 'growth' && '用每日 star 快照做差分（与「GitHub 增长趋势报告」同一算法），需要至少两天的快照才会出现增长。'}
+              {ghBoard === 'stars' && '所有 skill 相关仓库按总 star 排序。高星不等于高价值，但它是「先看靠谱的」最快的入口。'}
+              {ghBoard === 'aggregate' && '聚合仓库 = 清单仓库：awesome 合集 + 榜单型跟踪仓。它们的 README 本身就是一份 skill 目录，每日定时拉取（npm run watch）只对它们做。'}
+              {ghBoard === 'single' && '单体技能仓 = 一个仓里的一组同域技能，直接 clone 就能用。'}
             </div>
           </div>
 
           {ghLoading && <div className="empty">加载中…</div>}
-          {!ghLoading && gh?.needMoreSnapshots && (
-            <div className="empty">
-              增长榜还需要至少两天的 star 快照（当前 {gh.snapshots?.n || 0} 天）。
-              每天跑一次 <code>npm run discover</code> 即可累积；今天先看「今日趋势」或「总星榜」。
-            </div>
-          )}
-          {!ghLoading && !gh?.needMoreSnapshots && gh?.rows?.length === 0 && <div className="empty">暂无数据，先跑 <code>npm run discover</code>。</div>}
+          {!ghLoading && gh?.rows?.length === 0 && <div className="empty">暂无数据，先跑 <code>npm run discover</code>。</div>}
           {!ghLoading && gh?.rows?.length > 0 && (
             <div className="panel">
               <div className="board">
                 <div className="board-head">
-                  <span>#</span><span>仓库</span>
-                  <span>{ghBoard === 'growth' ? '增长' : ghBoard === 'today' ? '今日 +' : '总 Stars'}</span>
-                  <span>说明</span>
+                  <span>#</span><span>仓库</span><span>Stars</span><span>说明 / 收录</span>
                 </div>
                 {gh.rows.map((r, i) => (
-                  <div className="board-row" key={r.full_name}>
+                  <div className="board-row clickable" key={r.full_name} onClick={() => openRepo(r.full_name)} title="点开看它里面的清单">
                     <span className="rank">{i + 1}</span>
                     <span className="repo-cell">
                       <a href={r.url} target="_blank" rel="noreferrer">{r.full_name}</a>
                       <span className="chips">
-                        {r.group_name && <span className={`chip g-${r.group_name}`}>{GROUP_LABEL[r.group_name] || r.group_name}</span>}
+                        <span className={`chip role-${r.role}`}>{ROLE_LABEL[r.role] || r.role}</span>
                         {r.language && <span className="chip">{r.language}</span>}
-                        {r.source === 'githot' && <span className="chip">githot</span>}
+                        {r.skill_copies > 0 && <span className="chip quality">已收录 {r.skill_copies}</span>}
+                        {r.inventory > 0 && <span className="chip tool">清单 {r.inventory}</span>}
                       </span>
                     </span>
-                    <span className="num">
-                      {ghBoard === 'growth'
-                        ? <b className={r.growth > 0 ? 'up' : 'flat'}>+{r.growth}</b>
-                        : <b>+{fmtNum(ghBoard === 'today' ? (r.stars_today || r.stars) : r.stars)}</b>}
-                      {ghBoard === 'growth' && <span className="muted"> / {fmtStars(r.stars)}</span>}
-                    </span>
+                    <span className="num"><b>{fmtNum(r.stars)}</b></span>
                     <span className="desc">{(r.description || '').slice(0, 110)}</span>
                   </div>
                 ))}
@@ -479,6 +556,103 @@ export default function Home() {
             {stats.lastRuns.length === 0 && <div className="muted">暂无运行记录</div>}
           </div>
           {stats.topTags.length > 0 && <div className="panel"><h2>高频能力标签</h2><div className="tag-cloud">{stats.topTags.map((t) => <span className="tag" key={t.name}>{t.name} · {t.count}</span>)}</div></div>}
+        </>
+      )}
+
+      {/* ---------- 仓库抽屉：点开看清单 ---------- */}
+      {repoView && (
+        <>
+          <div className="drawer-mask" onClick={() => setRepoView(null)} />
+          <div className="drawer">
+            <button className="close" onClick={() => setRepoView(null)}>×</button>
+            <h2>{repoView.repo?.full_name}</h2>
+            <div className="meta">
+              {repoView.repo?.role ? `${ROLE_LABEL[repoView.repo.role] || repoView.repo.role} · ` : ''}
+              {repoView.repo?.stars ? `★ ${fmtNum(repoView.repo.stars)} · ` : ''}
+              清单 {repoView.inventoryCount ?? 0} 条
+              {(repoView.offDomainCount || 0) > 0
+                ? `（短剧相关 ${(repoView.inventoryCount || 0) - repoView.offDomainCount} / 无关 ${repoView.offDomainCount}）`
+                : ''}
+              · 各平台收录 {repoView.copyCount ?? 0} 条
+            </div>
+            <div className="actions">
+              <a className="btn ghost" href={repoView.repo?.url} target="_blank" rel="noreferrer">去 GitHub 看 ↗</a>
+            </div>
+
+            {repoView.loading ? <div className="empty">加载中…</div> : (
+              (repoView.inventoryCount === 0 && repoView.copyCount === 0) ? (
+                <div className="empty">
+                  这个仓库目前没有任何收录内容 —— 可能是新项目，也可能只是个空壳。点上面去 GitHub 亲眼看看。
+                </div>
+              ) : (
+                <>
+                  {repoView.inventoryCount > 0 && (
+                    <div className="drawer-tools">
+                      <input type="text" value={repoQ} onChange={(e) => setRepoQ(e.target.value)}
+                        placeholder="在清单里筛：分镜 / 配音 / seedance…" />
+                      <div className="tag-cloud">
+                        <span className={`tag ${repoCluster === '' ? 'active' : ''}`} onClick={() => setRepoCluster('')}>
+                          {repoShowOff ? '全部' : '短剧相关'} {repoShowOff
+                            ? repoView.inventoryCount
+                            : (repoView.inventoryCount || 0) - (repoView.offDomainCount || 0)}
+                        </span>
+                        {(repoView.clusters || []).map((c) => (
+                          <span key={c.key} className={`tag ${repoCluster === c.key ? 'active' : ''}`}
+                            onClick={() => setRepoCluster(c.key)}>{c.label} {c.n}</span>
+                        ))}
+                        {(repoView.offDomainCount || 0) > 0 && (
+                          <span className={`tag ${repoShowOff ? 'active' : ''}`} onClick={() => setRepoShowOff((v) => !v)}
+                            title="这个仓库里跟短剧无关的条目（多为纯编码 skill）">
+                            {repoShowOff ? '✓ ' : '+ '}与短剧无关 {repoView.offDomainCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {repoView.inventoryCount > 0 && (() => {
+                    const kw = repoQ.trim().toLowerCase();
+                    const list = repoView.inventory.filter((it) => {
+                      if (!repoShowOff && it.offDomain) return false;
+                      if (repoCluster && it.cluster !== repoCluster) return false;
+                      if (!kw) return true;
+                      return `${it.skill_name} ${it.description || ''}`.toLowerCase().includes(kw);
+                    });
+                    return (
+                      <section>
+                        <h3>仓库清单（{list.length}{list.length !== repoView.inventoryCount ? ` / ${repoView.inventoryCount}` : ''}）</h3>
+                        <div className="inv-list">
+                          {list.slice(0, 200).map((it, i) => (
+                            <div className="inv-row" key={`${it.skill_url || it.skill_name}-${i}`}>
+                              <a href={it.skill_url || '#'} target="_blank" rel="noreferrer">{it.skill_name}</a>
+                              <span>{String(it.description || '').replace(/^[\s:：\-—|]+/, '').slice(0, 110)}</span>
+                              <span className="chip">{it.offDomain ? '非短剧' : it.clusterLabel}</span>
+                            </div>
+                          ))}
+                        </div>
+                        {list.length > 200 && <div className="muted" style={{ marginTop: 10 }}>只显示前 200 条，用上面的输入框或簇标签收窄。</div>}
+                        {list.length === 0 && <div className="muted">没有匹配的条目。</div>}
+                      </section>
+                    );
+                  })()}
+
+                  {repoView.copyCount > 0 && (
+                    <section>
+                      <h3>各平台收录（{repoView.copyCount}）</h3>
+                      <div className="repo-list">
+                        {repoView.copies.slice(0, 60).map((c, i) => (
+                          <div className="version" key={`${c.platform}-${i}`}>
+                            <a href={c.source_url || '#'} target="_blank" rel="noreferrer">{c.name}</a>
+                            <span>{PLATFORM_LABEL[c.platform] || c.platform} · ✓ {fmtNum(c.stars)} ★</span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )
+            )}
+          </div>
         </>
       )}
 

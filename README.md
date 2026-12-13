@@ -1,8 +1,30 @@
 # 短剧 Skill 雷达（聚合版）
 
-> **版本 v0.02** · 线上预览：https://skill-radar-delta.vercel.app
+> **版本 v0.04** · 线上预览：https://skill-radar-delta.vercel.app
 
 **核心思路：不爬全量。** 大平台几万个 skill 走**搜索 API**（聚合检索），GitHub 侧只读 README / 趋势页 / 星标快照，两者结果落库 → LLM 打标签 → Web UI 统一检索与发现。
+
+## v0.04 做了什么（v3 第一轮）
+
+产品从「多平台搜索聚合器」重做成「**一个想法进去，一屏分类结果出来，全程不点第二下**」。
+
+1. **首屏 = 一个输入框 + 8 个意图簇**。没有开关：短词走规则扩写（0 token），长句/想法才可能触发一次小 LLM 调用。结果页顶部明写 `⚡ 零 LLM 消耗` 还是 `🧠 LLM 增强`，连同检索式、命中数、吃掉多少重复、耗时、token 一起摊开。
+2. **流式搜索**（`/api/search/stream`，NDJSON）：所有平台并行发出，但按**归属序**依次渲染，先到者赢归属，后来者只贡献 badge；慢平台有「迟到补位」，不会被丢弃。
+3. **跨平台去重**：身份 = `owner/repo#path`（`src/lib/identity.mjs`）。实测一次「分镜」：90 条原始 → 去重后 30 条。
+4. **双语检索**：中文进 → 一次小 LLM 调用生成英文检索式（英文索引更精确）→ 结果批量英译中，**翻译结果落 `translations` 表永久缓存**，同段文字只花一次 token。中文优先从别处的中文副本里白拿。
+5. **领域包**（`src/lib/domain.mjs`）：8 个意图簇固定枚举 + 16 个生态实体 + 负向词，规则归簇 0 token。分类 ≠ 评级：不判断好坏，只归类，排序权交给外部热度。
+6. **GitHub 栏改成三个榜**：总星榜 / **Skill 聚合榜**（awesome 合集 + 跟踪型）/ **单 Skill 榜**。点任意仓库 → 右侧抽屉展开它的清单（按簇分组，还能切换「与短剧无关的 N 条」）。
+7. **每日拉取只对聚合榜**（`npm run watch`）：74 个聚合仓全部注册，拉 README 解析清单落 `repo_skills` —— 从 12 条变成 862 条。
+8. **补采集四个空簇**：角色/配音/剪辑/投放原先只有个位数，用领域包的检索式补齐后分别为 197 / 435 / 270 / 221。
+
+### 新信息源
+- ✅ **Skillselion**（`/api/v1/listings`，公开无需 key，带 installs / installsLastDay / repoPushedAt / riskLevel）
+- 🔗 新增 8 个跳转入口：Claude Marketplaces / Smithery / xia345·觅游 / 扣子技能商店 / Kimi Claw / Agensi / 灵玑社区 / 小红书 Red Skill
+
+### 已知取舍
+- 单 Skill 榜里混进了少量 agent 运行时（`hermes-agent` 之类），属于可接受的噪音。
+- SkillsMP 无 key 每天 50 次配额，跑批量采集时会大面积 429。
+- `next dev` 在某些沙箱环境会被文件保护拦住，本地开发不受影响。
 
 ## v0.02 做了什么
 
@@ -54,11 +76,14 @@ npm run db:init
 
 npm run discover              # GitHub 仓库池 + 趋势 + 快照
 npm run aggregate:search      # 17 个查询词 × 各平台，落库快照
-npm run analyze               # LLM 打标签（需 LLM_API_KEY）
+npm run watch                 # 聚合榜仓库每日拉 README（清单）
+npm run backfill              # 规则回填 uid / 簇 / 语言 / 角色（0 token）
+npm run analyze               # LLM 打标签（可选，需 LLM_API_KEY）
 npm run dev                   # http://localhost:3000
 ```
 
 单个查询验证：`node scripts/aggregate.mjs --mode=aggregate --q=短剧 --limit=8`
+按簇补采集：`node scripts/aggregate.mjs --mode=aggregate --clusters=audio,post --limit=15`
 
 ## 数据流
 

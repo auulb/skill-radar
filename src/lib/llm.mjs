@@ -66,3 +66,74 @@ export async function analyzeSkill({ name, content }) {
 export function estimateCost(tokensIn, tokensOut) {
   return (tokensIn * 1 / 1_000_000) + (tokensOut * 2 / 1_000_000);
 }
+
+/* ================= v3：双语检索（中文进 → 英文搜 → 中文出） ================= */
+
+const PLAN_PROMPT = `你是短剧/短视频创作领域的检索式生成器。把用户的一句话映射到给定意图簇，并生成英文检索式。
+意图簇 key：script(剧本故事) storyboard(分镜镜头) gen-prompt(图像视频生成prompt) character(角色一致性) audio(配音音频) post(剪辑本地化) growth(投放运营) other
+只输出 JSON，无多余文字：{"clusters":["key"],"queries":["english query"]}
+要求：queries 2~4 条，全英文小写，每条不超过 4 个词，按期望召回从高到低排序；不要中文，不要解释。`;
+
+const TRANSLATE_PROMPT = `把每条英文 skill 描述压成中文短句（不超过 40 个汉字），保留工具/产品原名（如 Seedance、Claude）。
+输入是 JSON 字符串数组，输出等长的 JSON 字符串数组，只输出数组本身，不要解释。`;
+
+/** 通用 chat 调用（尽量少的 token） */
+async function chatJson({ system, user, maxTokens, temperature = 0 }) {
+  if (!config.llm.apiKey) throw new Error('未配置 LLM_API_KEY');
+  const res = await fetch(`${config.llm.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
+    body: JSON.stringify({
+      model: config.llm.model,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      temperature,
+      max_tokens: maxTokens,
+    }),
+  });
+  if (!res.ok) throw new Error(`LLM ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  const data = await res.json();
+  const text = data.choices?.[0]?.message?.content || '';
+  const usage = data.usage || {};
+  return { text, tokensIn: usage.prompt_tokens || 0, tokensOut: usage.completion_tokens || 0 };
+}
+
+/**
+ * 中文想法 → 簇 + 英文检索式（一次调用，≈200 token）
+ * @returns {{clusters:string[], queries:string[], tokensIn:number, tokensOut:number}}
+ */
+export async function planQueries(input) {
+  const { text, tokensIn, tokensOut } = await chatJson({
+    system: PLAN_PROMPT,
+    user: String(input).slice(0, 200),
+    maxTokens: 200,
+  });
+  let parsed = {};
+  try { parsed = JSON.parse(text.replace(/```(?:json)?/g, '').trim()); } catch { parsed = {}; }
+  const clusters = Array.isArray(parsed.clusters) ? parsed.clusters.filter((c) => typeof c === 'string') : [];
+  const queries = Array.isArray(parsed.queries)
+    ? parsed.queries.filter((q) => typeof q === 'string' && q.trim()).map((q) => q.trim().slice(0, 60)).slice(0, 4)
+    : [];
+  return { clusters: clusters.slice(0, 3), queries, tokensIn, tokensOut };
+}
+
+/**
+ * 批量英译中（只翻首屏可见的、且别处没有中文副本的）
+ * @param {string[]} texts 英文描述
+ * @returns {{list:string[], tokensIn:number, tokensOut:number}}
+ */
+export async function translateBatch(texts) {
+  const arr = texts.map((t) => String(t || '').slice(0, 220));
+  const { text, tokensIn, tokensOut } = await chatJson({
+    system: TRANSLATE_PROMPT,
+    user: JSON.stringify(arr),
+    maxTokens: Math.min(120 * arr.length + 40, 1600),
+  });
+  let out = [];
+  try {
+    const start = text.indexOf('[');
+    const end = text.lastIndexOf(']');
+    out = JSON.parse(text.slice(start, end + 1));
+  } catch { out = []; }
+  const list = arr.map((_, i) => (typeof out[i] === 'string' ? out[i].slice(0, 80) : ''));
+  return { list, tokensIn, tokensOut };
+}

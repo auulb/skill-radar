@@ -2,12 +2,16 @@ import crypto from 'node:crypto';
 import { config } from '../config.mjs';
 import { SEARCH_QUERIES } from '../sources.mjs';
 import { PLATFORMS } from '../platforms.mjs';
+import { inDomain } from '../domain.mjs';
 
-/** 领域相关性粗筛：描述或名称必须命中短剧/剧本/即梦/Seedance 等词 */
-const HINTS = SEARCH_QUERIES.map((q) => q.toLowerCase());
+/**
+ * 领域相关性判定（v3：改用完整领域包，不再只认那 17 个采集词）
+ * 旧写法只看 SEARCH_QUERIES，导致「配音 / 剪辑 / 投放 / 角色」四个簇的命中被误杀 ——
+ * 那四个簇根本没有对应的采集词。现在交给 domain.inDomain()：
+ * 8 个簇的词表 + 16 个生态实体 + 负向词，一起判断。
+ */
 export function looksRelevant(text = '') {
-  const t = text.toLowerCase();
-  return HINTS.some((h) => t.includes(h));
+  return inDomain(text);
 }
 
 const sha256 = (s) => crypto.createHash('sha256').update(s || '').digest('hex');
@@ -250,6 +254,43 @@ export async function searchCocoloop(query, limit) {
   }));
 }
 
+/**
+ * Skillselion：独立索引，公开 API 无需 key（v3 新增，唯一值得写连接器的源）
+ * 独家信号：installs / installsLastDay / repoPushedAt / riskLevel / qualityTier
+ * 注意：搜索只吃英文/拉丁词，中文查询返回 0 条 —— 所以领域包的中英检索式都要跑
+ */
+export async function searchSkillselion(query, limit) {
+  const url = `https://skillselion.com/api/v1/listings?q=${encodeURIComponent(query)}&limit=${limit}`;
+  const data = await fetchJson(url);
+  return (data.items || []).map((r) => {
+    const m = /^skill:([^#]+)#(.+)$/.exec(r.id || '');
+    const repo = r.repo || m?.[1] || null;
+    const path = r.skillDir || m?.[2] || null;
+    return normalize({
+      platform: 'skillselion',
+      platform_id: r.id || `${repo}#${r.name}`,
+      name: r.name,
+      description: r.summary || r.description,
+      category: r.verticalCategory || r.category,
+      stars: r.stars,
+      source_repo: repo,
+      source_url: repo ? `https://github.com/${repo}` : 'https://skillselion.com',
+      raw: { id: r.id, stage: r.stage, tool: r.tool, category: r.category, qualityTier: r.qualityTier },
+      query,
+      extra: {
+        installs: r.installs ?? null,
+        installsLastDay: r.installsLastDay ?? 0,
+        pushedAt: r.repoPushedAt || null,
+        path,
+        verdict: r.riskLevel || null,
+        quality: r.qualityTier || null,
+        official: !!r.officialVendor,
+        stage: r.stage || null,
+      },
+    });
+  });
+}
+
 /* ================= 注册表 ================= */
 
 export const CONNECTORS = [
@@ -260,6 +301,7 @@ export const CONNECTORS = [
   { id: 'skillhub', fn: searchSkillhub },
   { id: 'cocoloop', fn: searchCocoloop },
   { id: 'skillsmp', fn: searchSkillsMp },
+  { id: 'skillselion', fn: searchSkillselion },
   // 需要运行时注入的凭据，没有就跳过（不当作失败）
   { id: 'skillssh', fn: searchSkillsSh, needs: 'VERCEL_OIDC_TOKEN' },
 ];

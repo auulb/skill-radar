@@ -155,3 +155,63 @@ header.top h1 .ver { font-style: normal; font-size: 11px; font-weight: 600; colo
   .board-row .desc, .board-head span:last-child { display: none; }
 }
 .chip.skip { color: var(--muted); opacity: .75; }
+
+/* ---------- v3 首屏：一个输入框 + 意图簇墙 + 流式结果 ---------- */
+.panel.hero { padding: 20px; }
+.cluster-wall { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.wall-label { color: var(--muted); font-size: 12px; margin-right: 2px; }
+.cluster-chip { background: var(--surface2); border: 1px solid var(--border); color: var(--text);
+  border-radius: 999px; padding: 6px 13px; font-size: 12.5px; cursor: pointer; transition: all .15s; }
+.cluster-chip:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
+.signal { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px;
+  padding-top: 14px; border-top: 1px solid var(--border); font-size: 12px; }
+.badge { border-radius: 999px; padding: 3px 10px; font-size: 11.5px; font-weight: 600; }
+.badge.zero { background: color-mix(in srgb, var(--accent2) 18%, transparent); color: var(--accent2); }
+.badge.llm { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
+.q-chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 2px 8px; font-size: 11.5px; color: var(--text); font-family: ui-monospace, monospace; }
+.signal .stat { margin-left: auto; }
+.plat-result-head { flex-wrap: wrap; }
+.plat-result-head .muted { font-size: 11.5px; }
+.plat-card.verify { opacity: .55; cursor: not-allowed; }
+.plat-card.verify:hover { border-color: var(--border); transform: none; }
+details.matrix { padding: 14px 18px; }
+details.matrix summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
+details.matrix summary:hover { color: var(--text); }
+details.matrix[open] summary { margin-bottom: 14px; }
+.chip.role-awesome { color: var(--accent); }
+.chip.role-tracker { color: var(--warn); }
+.chip.role-single { color: var(--accent2); }
+.chip.role-official { color: var(--text); }
+.chip.role-awesome { color: var(--accent); }
+.chip.role-tracker { color: var(--warn); }
+.chip.role-single { color: var(--accent2); }
+.chip.role-official { color: var(--text); }
+
+/* ---------- 仓库抽屉：点开看清单 ---------- */
+.board-row.clickable { cursor: pointer; }
+.board-row.clickable:hover { background: var(--surface2); }
+.drawer-tools { margin-bottom: 18px; }
+.drawer-tools input { width: 100%; background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 9px 13px; font-size: 13px; outline: none; margin-bottom: 10px; }
+.drawer-tools input:focus { border-color: var(--accent); }
+.inv-list { display: flex; flex-direction: column; }
+.inv-row { display: grid; grid-template-columns: minmax(120px, 0.9fr) 1.6fr auto; gap: 10px; align-items: center;
+  padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.inv-row a { font-weight: 600; word-break: break-all; }
+.inv-row span:nth-child(2) { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) { .inv-row { grid-template-columns: 1fr; } .inv-row span:nth-child(2) { white-space: normal; } }
+
+/* ---------- 仓库抽屉：点开看清单 ---------- */
+.board-row.clickable { cursor: pointer; }
+.board-row.clickable:hover { background: var(--surface2); }
+.drawer-tools { margin-bottom: 18px; }
+.drawer-tools input { width: 100%; background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 9px 13px; font-size: 13px; outline: none; margin-bottom: 10px; }
+.drawer-tools input:focus { border-color: var(--accent); }
+.inv-list { display: flex; flex-direction: column; }
+.inv-row { display: grid; grid-template-columns: minmax(120px, 0.9fr) 1.6fr auto; gap: 10px; align-items: center;
+  padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.inv-row a { font-weight: 600; word-break: break-all; }
+.inv-row span:nth-child(2) { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) { .inv-row { grid-template-columns: 1fr; } .inv-row span:nth-child(2) { white-space: normal; } }

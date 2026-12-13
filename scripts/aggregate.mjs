@@ -2,6 +2,7 @@ import { initDb, upsertCatalogItem, startRunLog, finishRunLog } from '../src/lib
 import { aggregateSearch } from '../src/lib/connectors/index.mjs';
 import { watchRepos, ensureSeeded } from '../src/lib/connectors/github-watch.mjs';
 import { SEARCH_QUERIES } from '../src/lib/sources.mjs';
+import { clusterByKey, DOMAIN } from '../src/lib/domain.mjs';
 import { config } from '../src/lib/config.mjs';
 
 const MODE = process.argv.find((a) => a.startsWith('--mode='))?.split('=')[1] || 'all';
@@ -9,11 +10,32 @@ const LIMIT = (() => {
   const i = process.argv.indexOf('--limit');
   return i >= 0 ? Number(process.argv[i + 1]) : config.aggregate.resultLimit;
 })();
+/**
+ * 查询词来源（v3）：
+ *   --q=xxx                     单个词
+ *   --clusters=audio,post,...   用领域包里这几个簇的检索式（补空簇用）
+ *   默认                         sources.mjs 的 17 个短剧采集词
+ */
+const CLUSTERS = (() => {
+  const a = process.argv.find((x) => x.startsWith('--clusters='));
+  return a ? a.split('=')[1].split(',').map((x) => x.trim()).filter(Boolean) : null;
+})();
+
 const QUERIES = (() => {
   const eq = process.argv.find((a) => a.startsWith('--q='));
   if (eq) return [eq.slice(4)];
   const i = process.argv.indexOf('--q');
-  return i >= 0 ? [process.argv[i + 1]] : SEARCH_QUERIES;
+  if (i >= 0) return [process.argv[i + 1]];
+  if (CLUSTERS) {
+    const out = [];
+    for (const key of CLUSTERS) {
+      const c = clusterByKey(key);
+      if (!c) { console.warn(`  ! 未知簇：${key}（可选：${DOMAIN.clusters.map((x) => x.key).join(',')}）`); continue; }
+      for (const q of c.queries) if (!out.includes(q)) out.push(q);
+    }
+    return out;
+  }
+  return SEARCH_QUERIES;
 })();
 
 await initDb();

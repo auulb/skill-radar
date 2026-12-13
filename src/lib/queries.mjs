@@ -1,4 +1,5 @@
 import { db } from './db.mjs';
+import { clusterOfSkill, inDomain, DOMAIN, clusterIndex } from './domain.mjs';
 
 function parseArr(v) {
   try { return v ? JSON.parse(v) : []; } catch { return []; }
@@ -83,67 +84,119 @@ export async function clearAnalysis(id) {
 const isoDay = (offset = 0) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
 
 /**
- * GitHub 侧榜单
- *  board: today（趋势榜）| stars（总星榜）| growth（增长榜）
- *  period: day | week | month（仅 growth 用）
+ * GitHub 侧榜单（v3：只剩两种榜，都围绕「从仓库找 Skill」这一件事）
+ *   stars      总星榜：按总 star 排（原 「总星榜」，位置提到第一个）
+ *   aggregate  Skill 聚合榜：role = awesome(合集索引) | tracker(聚合跟踪/信号源)
+ *   single     单 Skill 榜：role = single（一个仓一组同域技能）
+ * 今日趋势榜、增长榜已按设计移除（增长榜留作后续「新增发现」实验，不进 v3）。
  */
-export async function getGithubBoard({ board = 'today', period = 'week', group = '', limit = 60 } = {}) {
-  const lim = Math.min(Number(limit) || 60, 200);
+export async function getGithubBoard({ board = 'stars', role = '', limit = 80 } = {}) {
+  const lim = Math.min(Number(limit) || 80, 300);
 
-  if (board === 'today') {
-    const dayRes = await db.execute("SELECT MAX(day) AS d FROM github_trending WHERE board='daily'");
-    const day = dayRes.rows[0]?.d || null;
-    if (!day) return { board, day: null, rows: [] };
-    const res = await db.execute({
-      sql: `SELECT t.full_name, t.rank, t.stars, t.stars_today, t.description, t.language, t.source,
-                   g.group_name, g.sources
-            FROM github_trending t LEFT JOIN github_repos g ON g.full_name = t.full_name
-            WHERE t.board='daily' AND t.day=? ${group ? 'AND g.group_name=?' : "AND (g.group_name IS NULL OR g.group_name!='other')"}
-            ORDER BY COALESCE(t.stars_today,0) DESC, t.rank ASC LIMIT ?`,
-      args: group ? [day, group, lim] : [day, lim],
-    });
-    return { board, day, rows: res.rows.map((r) => ({ ...r, url: `https://github.com/${r.full_name}` })) };
-  }
+  const ROLE_GROUPS = {
+    stars: null,                              // 全部（排除 other）
+    aggregate: ['awesome', 'tracker'],
+    single: ['single'],
+  };
+  const base = ROLE_GROUPS[board] ?? null;
 
-  if (board === 'stars') {
-    const res = await db.execute({
-      sql: `SELECT full_name, owner, repo, stars, description, language, group_name, sources, skill_hits, last_seen_at
-            FROM github_repos ${group ? 'WHERE group_name=?' : "WHERE group_name!='other'"}
-            ORDER BY stars DESC LIMIT ?`,
-      args: group ? [group, lim] : [lim],
-    });
-    return { board, rows: res.rows.map((r) => ({ ...r, url: `https://github.com/${r.full_name}` })) };
-  }
+  const where = [];
+  const args = [];
+  if (role) { where.push('role = ?'); args.push(role); }
+  else if (base) { where.push(`role IN (${base.map(() => '?').join(',')})`); args.push(...base); }
+  else { where.push("COALESCE(role,'single') != 'other'"); }
 
-  // growth：用每日星标快照差分（和「GitHub 增长趋势报告」同一套算法）
-  const days = period === 'day' ? 1 : period === 'month' ? 30 : 7;
-  const cutoff = isoDay(-days);
   const res = await db.execute({
-    sql: `SELECT g.full_name, g.owner, g.repo, g.description, g.language, g.group_name,
-                 cur.stars AS stars, cur.day AS snap_day,
-                 base.stars AS base_stars, base.day AS base_day,
-                 (cur.stars - base.stars) AS growth
-          FROM github_repos g
-          JOIN repo_stars_daily cur ON cur.full_name = g.full_name
-               AND cur.day = (SELECT MAX(day) FROM repo_stars_daily WHERE full_name = g.full_name)
-          JOIN repo_stars_daily base ON base.full_name = g.full_name
-               AND base.day = (SELECT MIN(day) FROM repo_stars_daily WHERE full_name = g.full_name AND day >= ?)
-          ${group ? 'WHERE g.group_name = ?' : "WHERE g.group_name != 'other'"}
-          ORDER BY growth DESC LIMIT ?`,
-    args: group ? [cutoff, group, lim] : [cutoff, lim],
+    sql: `SELECT full_name, owner, repo, stars, description, language, role, group_name, sources,
+                 last_seen_at,
+                 (SELECT COUNT(*) FROM catalog_items c WHERE c.source_repo = github_repos.full_name) AS skill_copies,
+                 (SELECT COUNT(*) FROM repo_skills rs WHERE rs.owner || '/' || rs.repo = github_repos.full_name) AS inventory
+          FROM github_repos
+          WHERE ${where.join(' AND ')}
+          ORDER BY stars DESC LIMIT ?`,
+    args: [...args, lim],
   });
-  const snapDays = await db.execute('SELECT COUNT(DISTINCT day) AS n, MIN(day) AS first, MAX(day) AS last FROM repo_stars_daily');
-  const snapInfo = snapDays.rows[0] || {};
-  // 只有一天快照时，差分恒为 0，没有展示价值 —— 直接告诉前端还差几天
-  if ((snapInfo.n || 0) < 2) {
-    return { board, period, periodDays: days, snapshots: snapInfo, needMoreSnapshots: true, rows: [] };
-  }
+
+  const counts = await db.execute(
+    "SELECT COALESCE(role,'single') AS role, COUNT(*) AS n FROM github_repos GROUP BY COALESCE(role,'single')"
+  );
+
   return {
     board,
-    period,
-    periodDays: days,
-    snapshots: snapInfo,
-    rows: res.rows.map((r) => ({ ...r, url: `https://github.com/${r.full_name}` })),
+    role,
+    counts: Object.fromEntries(counts.rows.map((r) => [r.role, r.n])),
+    rows: res.rows.map((r) => ({
+      ...r,
+      url: `https://github.com/${r.full_name}`,
+      role: r.role || 'single',
+    })),
+  };
+}
+
+/* ---------- 仓库详情（点仓库展开清单，v3） ---------- */
+
+/**
+ * 一个仓库的「里面有什么」：
+ *  - inventory：repo_skills 里解析出来的清单条目（聚合仓的核心资产），按意图簇分组
+ *  - copies：catalog_items 里各平台收录的副本（反查，证明它在生态里被多少人收过）
+ *  - 两者都没有 → 前端退化成「去 GitHub 看」
+ */
+export async function getRepoDetail(fullName, { limit = 400 } = {}) {
+  if (!fullName || !/^[\w.-]+\/[\w.-]+$/.test(fullName)) return null;
+  const repoRes = await db.execute({
+    sql: `SELECT full_name, owner, repo, stars, description, language, role, group_name, sources,
+                 first_seen_at, last_seen_at FROM github_repos WHERE full_name = ?`,
+    args: [fullName],
+  });
+  const repo = repoRes.rows[0] || null;
+
+  const invRes = await db.execute({
+    sql: `SELECT skill_name, skill_url, description, stars FROM repo_skills
+          WHERE owner || '/' || repo = ? ORDER BY stars DESC, id ASC LIMIT ?`,
+    args: [fullName, Math.min(Number(limit) || 400, 800)],
+  });
+
+  const copyRes = await db.execute({
+    sql: `SELECT platform, name, description, stars, cluster, skill_uid, source_url
+          FROM catalog_items WHERE source_repo = ? ORDER BY stars DESC LIMIT 200`,
+    args: [fullName],
+  });
+
+  const totalRes = await db.execute({
+    sql: `SELECT COUNT(*) AS n FROM repo_skills WHERE owner || '/' || repo = ?`,
+    args: [fullName],
+  });
+
+  /* 清单条目就地归簇（0 token）。
+     「其他」只留给「和短剧相关但落不进 7 个簇」的条目；
+     跟短剧无关的（比如纯编码 skill）单独标 offDomain，不混进「其他」当垃圾桶。 */
+  const groups = new Map();
+  const inventory = invRes.rows.map((r) => {
+    const text = `${r.skill_name || ''} ${r.description || ''}`;
+    const cl = clusterOfSkill(r.skill_name || '', r.description || '');
+    const related = inDomain(text);
+    const item = { ...r, cluster: cl.key, clusterLabel: cl.label, offDomain: !related };
+    if (related) {
+      if (!groups.has(cl.key)) groups.set(cl.key, []);
+      groups.get(cl.key).push(item);
+    }
+    return item;
+  });
+
+  const clusters = [...groups.entries()]
+    .map(([key, items]) => ({ key, label: items[0].clusterLabel, n: items.length }))
+    .sort((a, b) => clusterIndex(a.key) - clusterIndex(b.key));
+
+  return {
+    repo: repo ? { ...repo, url: `https://github.com/${repo.full_name}` } : {
+      full_name: fullName, url: `https://github.com/${fullName}`,
+    },
+    inventory,
+    inventoryCount: Number(totalRes.rows[0]?.n || inventory.length),
+    offDomainCount: inventory.filter((i) => i.offDomain).length,
+    clusters,
+    copies: copyRes.rows,
+    copyCount: copyRes.rows.length,
   };
 }
 

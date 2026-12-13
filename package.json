@@ -1,6 +1,6 @@
 {
   "name": "skill-radar",
-  "version": "0.02",
+  "version": "0.04",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,8 +12,10 @@
     "aggregate:search": "node scripts/aggregate.mjs --mode=aggregate",
     "aggregate:watch": "node scripts/aggregate.mjs --mode=watch",
     "analyze": "node scripts/analyze.mjs",
+    "backfill": "node scripts/backfill.mjs",
     "pipeline": "npm run aggregate && npm run analyze",
-    "discover": "node scripts/discover.mjs"
+    "discover": "node scripts/discover.mjs",
+    "watch": "node scripts/watch.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.15.9",
