@@ -85,7 +85,7 @@ export default function Home() {
     <div className="app">
       <header className="top">
         <div>
-          <h1>短剧 Skill <span>雷达</span></h1>
+          <h1>短剧 Skill <span>雷达</span><i className="ver">v0.01</i></h1>
           <div className="subtitle">聚合搜索 · 不爬全量 · 大平台走 API · GitHub 高星合集做监控</div>
         </div>
         <nav className="tabs">

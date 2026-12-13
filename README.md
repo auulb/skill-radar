@@ -1,5 +1,7 @@
 # 短剧 Skill 雷达（聚合版）
 
+> **版本 v0.01** · 线上预览：https://skill-radar-delta.vercel.app
+
 **核心思路：不爬全量。** 大平台几万个 skill 走**搜索 API**（聚合检索），GitHub 只监控几百个高星 awesome 合集仓库的 README（它们是别人整理好的索引），两者结果落库快照 → LLM 打标签 → Web UI 统一检索。
 
 ## 为什么这样设计
