@@ -1,6 +1,6 @@
 # 短剧 Skill 雷达（聚合版）
 
-> **版本 v0.06** · 线上预览：https://skill-radar-delta.vercel.app
+> **版本 v0.06.1** · 线上预览：https://skill-radar-delta.vercel.app
 
 **核心思路：不爬全量。** 大平台几万个 skill 走**搜索 API**（聚合检索），GitHub 侧只读 README / 趋势页 / 星标快照，两者结果落库 → LLM 打标签 → Web UI 统一检索与发现。
 
@@ -19,6 +19,7 @@
 5. **补上点不动的入口**：灵玑社区查到了真官网 `linkee.ac.cn`（通明湖中心 2026-12-01 发布，1300+ 技能、30+ 贡献方）；小红书 Red Skill 改成跳站内搜索；**新增第 27 个入口「闲鱼」**，卡片式，点进去直接在闲鱼搜 skill 包 / 代做服务。
 6. **榜单说明中文化**：`github_repos` / `repo_skills` 新增 `description_zh`，`npm run translate` 批量把英文说明压成中文短句（原文保留在 `description`，译文进 `translations` 表永久缓存，同段文字只花一次 token）。**入库时就翻**，不是等用户点开：本周回填 9700+ 条，约 ¥0.3。三张榜（总星榜 / Skill 聚合榜 / 单 Skill 榜）与仓库抽屉里的清单条目全部显示中文。
 7. 校验位：`12,558 + 9,907` token 的抽样回填 → 译文质量见库；批次并发用同一个队列（踩过「每个 worker 各跑一份清单、token 翻三倍」的坑）。
+8. **0.06.1 补丁**：① 榜单说明列原先在 `≤860px` 被 `display:none` 隐藏（看着像把描述删了）→ 窄屏改成换行铺满、两行截断，永不隐藏；② Skillselion 在 Vercel 出口实测 403，从实时搜索摘掉（`offlineOnly`），只保留站内搜入口卡片，批量采集照旧吃它。
 
 ## v0.05 做了什么（视觉层重做 + 亮暗双主题）
 

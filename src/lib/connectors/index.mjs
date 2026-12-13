@@ -356,8 +356,10 @@ export const CONNECTORS = [
   { id: 'clawhub', fn: searchClawhub },
   { id: 'cocoloop', fn: searchCocoloop },
   { id: 'agentskill', fn: searchAgentskill },
-  { id: 'skillselion', fn: searchSkillselion },
   { id: 'skillsmp', fn: searchSkillsMp },
+  /* 只给离线采集用：Vercel 出口对它 403，放进实时搜索只会每次多一条「本轮不可用」。
+     批量采集（npm run aggregate，跑在 CI / 本机）仍然吃它，配额与风控都宽松得多。 */
+  { id: 'skillselion', fn: searchSkillselion, offlineOnly: true },
 ];
 
 warmupConnectors();

@@ -22,7 +22,7 @@ export const LATE_GRACE = 2500;         // 迟到补位：慢平台额外等待�
 /* 已知会慢 / 会限流的源（agentskill 冷启动、Skillselion 风控、SkillsMP 配额）排在最后，
    给它们更长的耐心：反正它们本来就不在前几屏，多等两秒好过整段消失 */
 export const FLAKY_DEADLINE = 6500;
-const FLAKY = new Set(['agentskill', 'skillselion', 'skillsmp']);
+const FLAKY = new Set(['agentskill', 'skillsmp']);
 const deadlineOf = (id) => (FLAKY.has(id) ? FLAKY_DEADLINE : PER_PLATFORM_DEADLINE);
 const TRANSLATE_CAP = 24;               // 一次最多翻多少条
 
@@ -84,9 +84,10 @@ export async function* runSearch({ q, limit = 8, allowLlm = true, picked = [] })
   };
 
   /* ---------- 2. 并行 + 有序 flush ---------- */
-  const targets = CONNECTORS.filter((c) => (!picked.length || picked.includes(c.id)) && (!c.needs || process.env[c.needs]));
+  /* offlineOnly 的源不参与实时搜索（例如 Skillselion：Vercel 出口被 403），只留给批量采集 */
+  const targets = CONNECTORS.filter((c) => !c.offlineOnly && (!picked.length || picked.includes(c.id)) && (!c.needs || process.env[c.needs]));
   const skipped = CONNECTORS
-    .filter((c) => c.needs && !process.env[c.needs])
+    .filter((c) => !c.offlineOnly && c.needs && !process.env[c.needs])
     .map((c) => ({ type: 'platform', id: c.id, name: nameOf(c.id), ok: false, skipped: true, count: 0, items: [] }));
 
   const pending = new Map(targets.map((c) => [

@@ -94,13 +94,13 @@ export const PLATFORMS = [
     name: 'Skillselion',
     home: 'https://skillselion.com',
     search: 'https://skillselion.com/skills?q={q}',
-    api: 'skillselion',
-    tier: 'flaky',
+    api: null,
+    tier: 'link',
     layer: 'L3',
     scale: '8.3 万 listing',
     region: 'global',
     group: 'skills',
-    note: '唯一持续公布普查口径（CSV/API）的独立索引；带 installs / installsLastDay / riskLevel。只吃英文词，且部分云机房出口会被 403',
+    note: '唯一持续公布普查口径（CSV/API）的独立索引；带 installs / installsLastDay / riskLevel。只吃英文词，且 Vercel 出口实测被 403，暂只留站内搜入口',
   },
   {
     id: 'skillsmp',
@@ -346,7 +346,6 @@ export const ATTRIBUTION_ORDER = [
   'clawhub',
   'cocoloop',
   'agentskill',   // 慢，冷启动可能十几秒
-  'skillselion',  // 只吃英文词，部分机房 403
   'skillsmp',     // 配额用尽时整段空手而归
 ];
 

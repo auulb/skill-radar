@@ -367,7 +367,7 @@ export default function Home() {
               </svg>
               <span>Skill 雷达</span>
               <span className="brand-sub">· 短剧</span>
-              <i className="ver">v0.06</i>
+              <i className="ver">v0.06.1</i>
             </div>
           </div>
           <div className="topbar-right">
